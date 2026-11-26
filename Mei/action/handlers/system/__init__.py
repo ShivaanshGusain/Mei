@@ -33,6 +33,7 @@ from .fs_manage import (
 from .state import (
     change_dir_validate, change_dir_execute, CHANGE_DIR_SCHEMA,
     get_cwd_validate, get_cwd_execute, GET_CWD_SCHEMA,
+    open_folder_validate, open_folder_execute, OPEN_FOLDER_SCHEMA,
 )
 
 # ── Info ──
@@ -225,6 +226,18 @@ def register_system_tools(executor) -> None:
         supports_verification=False,
         cost=1,
         description="Change the working directory for subsequent shell commands",
+    )
+
+    executor.register(
+        name="open_folder",
+        impl=open_folder_execute,
+        domain="file",
+        schema=OPEN_FOLDER_SCHEMA,
+        validate_fn=open_folder_validate,
+        supports_verification=False,
+        cost=1,
+        description="Open a folder in File Explorer so the user sees it, and make it "
+                    "the working folder for later steps",
     )
 
     executor.register(

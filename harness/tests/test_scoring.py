@@ -178,3 +178,36 @@ def test_step_hint_finds_target_step_even_with_wrong_tool():
     assert s["target_step_found"] is True
     assert s["first_attempt"]["action"] == "get_cwd"
     assert s["first_attempt"]["tool_name_correct"] is False
+
+
+def test_abstentions_and_misuse_counted_on_every_step():
+    s = score_attempts([
+        attempt("no_tool", {"reason": "no navigate tool"}, action="no_tool", step_id="s1",
+                step_description="Navigate to User Desktop", tool_names=["create_file_or_folder", "click"]),
+        attempt("executed", {"path": "C:/Users/Asus/Desktop", "is_dir": False}, step_id="s1",
+                step_description="Navigate to User Desktop", result_success=True),
+        attempt("executed", {"path": TARGET, "is_dir": True}, step_id="s2",
+                step_description="Create a folder named mei_harness_abc123", result_success=True),
+    ], {**FOLDER, "step_hint": "mei_harness_abc123"})
+    assert s["no_tool"] == 0, "target-step count is unchanged"
+    assert s["no_tool_all_steps"] == 1
+    assert s["expected_tool_off_target"] == 1, "the navigate step misused create_file_or_folder"
+    first, second = s["steps"]
+    assert first["menu"] == ["create_file_or_folder", "click"] and first["outcomes"] == ["no_tool", "executed"]
+    assert first["executed_action"] == "create_file_or_folder" and not first["is_target"]
+    assert second["is_target"]
+
+
+def test_summary_reports_first_step_mix():
+    def run(desc, action):
+        return score_attempts([
+            attempt("executed", {"path": "Desktop"}, action=action, step_id="s1", step_description=desc),
+            attempt("executed", {"path": TARGET, "is_dir": True}, step_id="s2",
+                    step_description="Create mei_harness_abc123", result_success=True),
+        ], {**FOLDER, "step_hint": "mei_harness_abc123"})
+    m = summarize([run("Navigate to User Desktop", "create_file_or_folder"),
+                   run("Navigate to User Desktop", "change_directory"),
+                   run("Navigate to the Desktop directory", "change_directory")])
+    assert m["first_step_wording"] == {"navigate to user desktop": 2, "navigate to the desktop directory": 1}
+    assert m["first_step_executed_action"] == {"change_directory": 2, "create_file_or_folder": 1}
+    assert m["expected_tool_off_target_total"] == 1

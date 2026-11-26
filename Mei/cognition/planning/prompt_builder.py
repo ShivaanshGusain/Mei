@@ -5,6 +5,7 @@ import numpy as np
 from ...core.task import IntentStep
 from ...action.context import ExecutionContext
 from ..llm.tool_schema import NO_TOOL_ACTION, grammar_mode
+from ..tool_ranking import rank_tools, score_tools
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TOOL_REGISTRY  — one-line descriptions, used for embedding & similarity search
@@ -45,6 +46,7 @@ TOOL_REGISTRY = {
     "rename_or_move":           "Rename or move a file or folder",
     "download_file":            "Download a file from a URL to a local path",
     "change_directory":         "Change the working directory for subsequent shell commands",
+    "open_folder":              "Open a folder in File Explorer to show it to the user, and work inside it in later steps",
     "get_cwd":                  "Get the current working directory",
     "get_system_info":          "Get OS, CPU, memory, and disk usage info",
     "wait":                     "Pause execution, use after launching apps before interacting",
@@ -198,6 +200,10 @@ TOOL_DETAIL = {
         'change_directory(path: str)\n'
         '  Change the working directory for subsequent shell commands.'
     ),
+    "open_folder": (
+        'open_folder(path: str)\n'
+        '  Open a folder in File Explorer so the user sees it; later steps then work inside it.'
+    ),
     "get_cwd": (
         'get_cwd()\n'
         '  Get the current working directory.'
@@ -210,6 +216,35 @@ TOOL_DETAIL = {
         'wait(seconds: float, reason?: str)\n'
         '  Pause execution. Use after launching apps before interacting.'
     ),
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TOOL_EXAMPLES  — example step phrasings, embedded alongside the description
+# ─────────────────────────────────────────────────────────────────────────────
+# Retrieval scores a tool by its best match over its description and these
+# examples (see Mei/cognition/tool_ranking.py). Added only where a tool was
+# observed missing from the menu; every other tool is scored as before.
+# Keep these different from the phrasings in harness/probe_retrieval.py's
+# held-out set, or the probe stops measuring generalisation.
+TOOL_EXAMPLES = {
+    # 2026-11-09: "Navigate to User Desktop" never retrieved change_directory,
+    # so the planner abstained or misused create_file_or_folder.
+    "change_directory": [
+        "Navigate to the Desktop",
+        "Go to the Documents directory",
+        "Change into the project folder",
+        "cd into C:/Projects/Mei",
+        "Move into the folder where the next files go",
+        "Set the working directory to Downloads",
+    ],
+    # The user's decision: "open the X folder" shows it AND works there.
+    "open_folder": [
+        "Open the Downloads folder",
+        "Show me the Documents folder",
+        "Open my Desktop folder in File Explorer",
+        "Open the folder C:/Projects so I can see it",
+        "Open the Pictures directory",
+    ],
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -229,11 +264,12 @@ DOMAIN_ANCHOR = {
 # Tool embedding cache  — populated once on first call to _embed_tools()
 # ─────────────────────────────────────────────────────────────────────────────
 _tool_embeddings: dict = {}
+_example_embeddings: dict = {}
 
 
 def _embed_tools() -> None:
-    """Lazy init — embeds all tool descriptions once and caches them."""
-    global _tool_embeddings
+    """Lazy init — embeds all tool descriptions and examples once and caches them."""
+    global _tool_embeddings, _example_embeddings
     if _tool_embeddings:
         return
     try:
@@ -241,15 +277,33 @@ def _embed_tools() -> None:
         print("[PromptBuilder] Embedding tool descriptions...")
         for name, desc in TOOL_REGISTRY.items():
             _tool_embeddings[name] = embed(f"{name}: {desc}")
-        print(f"[PromptBuilder] {len(_tool_embeddings)} tool embeddings ready.")
+        # Examples are embedded as plain step text (no "name:" prefix), since
+        # they stand in for how steps are actually worded.
+        _example_embeddings = {name: [embed(ex) for ex in examples]
+                               for name, examples in TOOL_EXAMPLES.items()
+                               if name in TOOL_REGISTRY}
+        print(f"[PromptBuilder] {len(_tool_embeddings)} tool embeddings ready "
+              f"({sum(map(len, _example_embeddings.values()))} examples).")
     except Exception as e:
         print(f"[PromptBuilder] Failed to embed tools: {e}")
 
 
-def _retrieve_tools(step_description: str, domain: str, top_k: int = 5) -> list:
+def retrieval_scores(step_description: str, use_examples: bool = True) -> dict:
+    """Similarity of a step to every tool (for diagnostics such as
+    harness/probe_retrieval.py). use_examples=False reproduces the
+    description-only scoring used before TOOL_EXAMPLES existed."""
+    _embed_tools()
+    from ...memory.graph.embedder import embed
+    return score_tools(embed(step_description), _tool_embeddings,
+                       _example_embeddings if use_examples else None)
+
+
+def _retrieve_tools(step_description: str, domain: str, top_k: int = 5,
+                    use_examples: bool = True) -> list:
     """
-    Embed step_description and return the top_k most relevant tool names
-    by cosine similarity, with the domain anchor always at position 0.
+    Embed step_description and return the top_k most relevant tool names,
+    scoring each tool by its best match over its description and its
+    TOOL_EXAMPLES, with the domain anchor always at position 0.
     """
     _embed_tools()
 
@@ -259,28 +313,8 @@ def _retrieve_tools(step_description: str, domain: str, top_k: int = 5) -> list:
         return [anchor]
 
     try:
-        from ...memory.graph.embedder import embed
-        query_emb = np.array(embed(step_description))
-
-        scores = {}
-        for name, emb in _tool_embeddings.items():
-            b = np.array(emb)
-            scores[name] = float(
-                np.dot(query_emb, b) /
-                (np.linalg.norm(query_emb) * np.linalg.norm(b) + 1e-9)
-            )
-
-        ranked = sorted(scores, key=scores.get, reverse=True)[:top_k]
-
-        # Enforce domain anchor at front
-        anchor = DOMAIN_ANCHOR.get(domain)
-        if anchor:
-            if anchor in ranked:
-                ranked = [anchor] + [t for t in ranked if t != anchor]
-            else:
-                ranked = [anchor] + ranked[:top_k - 1]
-
-        return ranked
+        scores = retrieval_scores(step_description, use_examples=use_examples)
+        return rank_tools(scores, DOMAIN_ANCHOR.get(domain), top_k)
 
     except Exception as e:
         print(f"[PromptBuilder] _retrieve_tools failed: {e}")

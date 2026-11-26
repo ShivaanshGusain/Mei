@@ -78,6 +78,9 @@ def main() -> None:
               f"arg accuracy: {cm['first_arg_accuracy']} | arg present: {cm['first_arg_present_rate']} | "
               f"wrong-but-valid: {cm['wrong_but_valid_total']} | no_tool: {cm['no_tool_total']} | "
               f"grammar seen: {cm['grammar_modes_seen']}")
+        print(f"[harness] no_tool (all steps): {cm.get('no_tool_all_steps_total')} in "
+              f"{cm.get('runs_with_any_no_tool')} runs | task tool misused on other steps: "
+              f"{cm.get('expected_tool_off_target_total')} | step 1 ran: {cm.get('first_step_executed_action')}")
 
 
 if __name__ == "__main__":

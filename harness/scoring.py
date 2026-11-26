@@ -119,6 +119,41 @@ def target_step_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any
     return list(attempts), False
 
 
+def step_records(attempts: List[Dict[str, Any]], target_step_id: Any = None) -> List[Dict[str, Any]]:
+    """One record per plan step, in order: what menu the planner saw, what it
+    tried on each attempt, and how each attempt ended.
+
+    The target-step scores can't show a setup step that abstained, or one that
+    misused the task's tool (e.g. "Navigate to the Desktop" answered with
+    create_file_or_folder). This makes those visible without reading logs.
+    """
+    order: List[Any] = []
+    by_step: Dict[Any, List[Dict[str, Any]]] = {}
+    for a in attempts:
+        sid = a.get("step_id")
+        if sid not in by_step:
+            order.append(sid)
+            by_step[sid] = []
+        by_step[sid].append(a)
+    records = []
+    for sid in order:
+        steps = by_step[sid]
+        executed = [a for a in steps if a.get("outcome") == "executed"]
+        records.append({
+            "step_id": sid,
+            "description": steps[0].get("step_description"),
+            "menu": steps[0].get("tool_names") or [],
+            "attempts": len(steps),
+            "actions": [a.get("action") for a in steps],
+            "outcomes": [a.get("outcome") for a in steps],
+            "no_tool": sum(1 for a in steps if a.get("outcome") == "no_tool"),
+            # The tool that actually ran last on this step (None: nothing ran).
+            "executed_action": executed[-1].get("action") if executed else None,
+            "is_target": sid == target_step_id,
+        })
+    return records
+
+
 def score_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any]) -> Dict[str, Any]:
     """expected = {"action": str, "step_hint": str (optional),
                    "args": {name: {"kind": "path"|"bool"|"eq", "expected": ..., "default": ...}}}"""
@@ -131,6 +166,8 @@ def score_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any]) -> 
     scored = [score_call(a, expected) for a in attempts]
     executed = [(a, s) for a, s in zip(attempts, scored) if a.get("outcome") == "executed"]
     first: Optional[Dict[str, Any]] = scored[0] if scored else None
+    target_id = attempts[0].get("step_id") if (target_found and attempts) else None
+    steps = step_records(all_attempts, target_id)
     return {
         "attempts": len(attempts),
         "attempts_all_steps": len(all_attempts),
@@ -144,7 +181,22 @@ def score_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any]) -> 
         # false success (e.g. create_file_or_folder without is_dir).
         "wrong_but_valid": sum(1 for a, s in executed if a.get("result_success") and not s["call_correct"]),
         "no_tool": outcomes.get("no_tool", 0),
+        # Across every step, not just the target one.
+        "no_tool_all_steps": sum(s["no_tool"] for s in steps),
+        # Non-target steps that ran the task's own tool: a setup step misusing
+        # it (e.g. a "navigate" step calling create_file_or_folder).
+        "expected_tool_off_target": sum(1 for s in steps
+                                        if not s["is_target"] and s["executed_action"] == expected["action"]),
+        "steps": steps,
     }
+
+
+def _counts(values) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for v in values:
+        key = str(v).strip().lower() if v is not None else "(none)"
+        out[key] = out.get(key, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def summarize(call_scores: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -175,6 +227,14 @@ def summarize(call_scores: List[Dict[str, Any]]) -> Dict[str, Any]:
         "any_call_correct_rate": rate(sum(c["any_call_correct"] for c in runs), len(runs)),
         "wrong_but_valid_total": sum(c["wrong_but_valid"] for c in runs),
         "no_tool_total": sum(c["no_tool"] for c in runs),
+        "no_tool_all_steps_total": sum(c.get("no_tool_all_steps", 0) for c in runs),
+        "runs_with_any_no_tool": sum(1 for c in runs if c.get("no_tool_all_steps")),
+        "expected_tool_off_target_total": sum(c.get("expected_tool_off_target", 0) for c in runs),
+        # What the first step was worded as, and which tool ended up running
+        # on it. Intent wording varies run to run, so compare these mixes
+        # before comparing two batches' pass rates.
+        "first_step_wording": _counts(c["steps"][0]["description"] for c in runs if c.get("steps")),
+        "first_step_executed_action": _counts(c["steps"][0]["executed_action"] for c in runs if c.get("steps")),
         "mean_attempts": round(sum(c["attempts"] for c in runs) / len(runs), 2) if runs else None,
         "grammar_modes_seen": sorted({m for c in runs for m in c["grammar_modes"]}),
     }

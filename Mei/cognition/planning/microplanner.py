@@ -45,6 +45,9 @@ class MicroPlanner:
              tool_names=list(tool_names or []),
              action=call.get("action"),
              parameters=self._sanitize_data(call.get("parameters", {})),
+             # The exact prompt, so an attempt can be replayed offline against
+             # the planner model alone (e.g. to compare retry wordings).
+             prompt=getattr(self, "_current_prompt", None),
              **extra)
 
     def execute_sequence(self, sequence: IntentSequence, context: ExecutionContext) -> bool:
@@ -69,6 +72,7 @@ class MicroPlanner:
 
             while current_step.retry_count <= current_step.max_retries:
                 prompt, tool_names = build_step_prompt(current_step, context)
+                self._current_prompt = prompt
                 tool_schemas = {}
                 for name in tool_names:
                     spec = self._executor.get_tool(name)

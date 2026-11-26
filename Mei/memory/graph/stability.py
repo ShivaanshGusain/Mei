@@ -33,6 +33,7 @@ TOOL_STABILITY: Dict[str, float] = {
     "get_cwd":               0.9,
     "get_system_info":       0.9,
     "change_directory":      0.9,
+    "open_folder":           0.9,   # deterministic: opens a path, sets the virtual cwd
     "delete_path":           0.9,
     "rename_or_move":        0.9,
 
