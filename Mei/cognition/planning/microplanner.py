@@ -6,7 +6,7 @@ from ...core.task import IntentSequence, StepExecutionStatus
 from ...core.events import emit, EventType
 from ...core.cancellation import get_cancellation_token
 from ..llm.engine import get_llm_engine
-from ..llm.tool_schema import NO_TOOL_ACTION
+from ..llm.tool_schema import NO_TOOL_ACTION, tool_call_system_prompt
 from .prompt_builder import build_step_prompt
 from .evaluator import verify_step, sequence_has_verified_evidence, is_verifiable_domain
 from ...action.executor import get_executor
@@ -80,6 +80,7 @@ class MicroPlanner:
                 tool_call = self._llm.chat_tool_call(
                     messages=[{"role": "user", "content": prompt}],
                     tool_names=tool_names,
+                    system_prompt=tool_call_system_prompt(),
                     tool_schemas=tool_schemas,
                 )
                 grammar_used = getattr(self._llm, "last_tool_call_mode", None)
