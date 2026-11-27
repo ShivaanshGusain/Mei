@@ -268,10 +268,12 @@ def launch_app_verify(params: Dict[str,Any], context: ExecutionContext, result: 
                 )
 
         if process_manager.is_running(app_name):
+            # A process without a window isn't a verified launch (tray apps,
+            # a window still opening). Recorded as unverified; not blocking.
             return VerifyResult(
-                verified= True,
-                confidence= 0.7, 
-                reason= f"Process '{app_name}' is running"
+                verified= False,
+                confidence= 0.6,
+                reason= f"Process '{app_name}' is running but no window was found"
                 )
 
         return VerifyResult(verified= False, 
@@ -567,14 +569,30 @@ def terminate_app_execute(params: Dict[str,Any], context: ExecutionContext)-> Ac
         )
     
 def terminate_app_verify(params: Dict[str, Any], context: ExecutionContext, result: ActionResult)-> VerifyResult:
-    time.sleep(0.5)
     if result.data and result.data.get("already_not_running"):
         return VerifyResult(
             verified=True,
             confidence=0.95,
             reason="App was already not running"
         )
-    time.sleep(0.3)
+    # Poll instead of a fixed 0.8 s sleep on every terminate: stop as soon as
+    # the process is gone, or after 1 s, then run the checks below.
+    _pm = get_process_manager()
+    _data = result.data or {}
+    _pid = _data.get("pid") or params.get("pid")
+    _name = _data.get("app_name") or params.get("app_name")
+    _deadline = time.time() + 1.0
+    while (_pid or _name) and time.time() < _deadline:
+        try:
+            if _pid:
+                import psutil
+                if not psutil.pid_exists(int(_pid)):
+                    break
+            elif not _pm.is_running(_name):
+                break
+        except Exception:
+            break
+        time.sleep(0.1)
     process_manager = get_process_manager()
     try:
         app_name = None

@@ -221,12 +221,16 @@ class PlanExecutor:
 
         try:
             # return handler.execute(parameters,context)
-            return tool.impl(parameters,context)
+            result = tool.impl(parameters,context)
         except Exception as e:
             return ActionResult(
                 success=False,
                 error = f"Exception: {str(e)}"
             )
+        # Phase 0.5: the tool's own verify_fn (never called before). A confident
+        # negative fails the step; a crash or weak negative is only recorded.
+        from .verification import apply_tool_verification
+        return apply_tool_verification(tool.verify_fn, parameters, context, result)
         
     def get_current_context(self)->Optional[ExecutionContext]:
         return self._current_context

@@ -63,8 +63,21 @@ def verify_step(step: IntentStep, result: ActionResult, context: ExecutionContex
         
     elif domain == "file":
       import os
+      data = result.data if isinstance(result.data, dict) else {}
+      if data.get("method") == "recycle_bin":
+          # delete_path: success means the path is GONE. (The old check required
+          # it to exist, so every successful delete was reported as a failure.)
+          gone = data.get("path")
+          if gone and os.path.exists(gone):
+              return (False, f"'{gone}' still exists after deleting it")
+          return (True, "Success")
+      if data.get("destination"):
+          # rename_or_move / download_file: the result lives at the destination.
+          if not os.path.exists(data["destination"]):
+              return (False, f"Expected '{data['destination']}' to exist")
+          return (True, "Success")
       # Use the actual path from the tool result, not the step parameters
-      path = (result.data.get("path") if isinstance(result.data, dict) else None) \
+      path = data.get("path") \
              or step.parameters.get("path") \
              or step.target
       if path:

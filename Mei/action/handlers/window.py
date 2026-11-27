@@ -259,36 +259,35 @@ def focus_window_execute(params: Dict[str, Any], context: ExecutionContext) -> A
         )
 
 def focus_window_verify(params: Dict[str, Any], context: ExecutionContext, result:ActionResult)->VerifyResult:
+    # "Focused" means the window is in the foreground. (This used to be a copy
+    # of restore_window_verify, which checked "not minimized and not maximized",
+    # so focusing a maximized window was reported as a failure.)
     hwnd = result.data.get('hwnd') if result.data else None
     if hwnd is None:
         return VerifyResult(
             verified=False,
-            confidence=0.9,
+            confidence=0.5,
             reason="No hwnd in result to verify"
         )
-    if result.data.get("already_restored"):
-        return VerifyResult(verified=True,
-                            confidence=0.95,
-                            reason="Window was already in normal state")
     try:
-        import win32con
-        is_minimized = win32gui.IsIconic(hwnd)
-        placement = win32gui.GetWindowPlacement(hwnd)
-        is_maximized = (placement[1] == win32con.SW_SHOWMAXIMIZED)
-
-        if not is_minimized and not is_maximized:
-            return VerifyResult(
-                verified=True,
-                confidence=0.95,
-                reason="Window confirmed as restored ( normal state )"
-            )
-        else:
-            state = "minimized" if is_minimized else "maximized"
-            return VerifyResult(
-                verified=False,
-                confidence=0.90,
-                reason = f"Window is still {state}"
-            )
+        import time
+        # Foreground changes are asynchronous; give Windows a moment.
+        for _ in range(5):
+            if win32gui.GetForegroundWindow() == hwnd:
+                return VerifyResult(
+                    verified=True,
+                    confidence=0.95,
+                    reason="Window confirmed in the foreground"
+                )
+            time.sleep(0.1)
+        if win32gui.IsIconic(hwnd):
+            return VerifyResult(verified=False, confidence=0.9,
+                                reason="Window is still minimized, not in the foreground")
+        return VerifyResult(
+            verified=False,
+            confidence=0.85,
+            reason="Another window is in the foreground"
+        )
     except Exception as e:
         return VerifyResult(
             verified=False,
@@ -404,7 +403,7 @@ def minimize_window_verify(params:Dict[str, Any], context: ExecutionContext, res
     except Exception as e:
         return VerifyResult(
             verified=False,
-            confidence=0.95,
+            confidence=0.5,
             reason=f"Verification error: {str(e)}"
         )
 
@@ -581,6 +580,10 @@ def restore_window_execute(params:Dict[str, Any], context:ExecutionContext)->Act
                 data= {
                     'hwnd':window.hwnd,
                     'title':window.title,
+                    # The verifier needs the starting state: restoring a window
+                    # that was maximized before it was minimized correctly
+                    # brings it back MAXIMIZED.
+                    'was_minimized': bool(window.is_minimized),
                 },
                 method_used="window_manager"
             )
@@ -602,7 +605,7 @@ def restore_window_verify(params:Dict[str,Any], context:ExecutionContext, result
     if hwnd is None:
         return VerifyResult(
             verified=False,
-            confidence=0.9,                                            
+            confidence=0.5,
             reason="No hwnd in result to verify"
         )
     if result.data.get("already_restored"):
@@ -613,9 +616,15 @@ def restore_window_verify(params:Dict[str,Any], context:ExecutionContext, result
         )
     try:
         import win32con
-
         is_minimized = win32gui.IsIconic(hwnd)
-
+        if result.data.get("was_minimized"):
+            # Un-minimizing: success is "visible again". Windows restores a
+            # window to its previous state, which may be maximized.
+            if not is_minimized:
+                return VerifyResult(verified=True, confidence=0.95,
+                                    reason="Window is no longer minimized")
+            return VerifyResult(verified=False, confidence=0.9,
+                                reason="Window is still minimized")
         placement = win32gui.GetWindowPlacement(hwnd)
         is_maximized = (placement[1] == win32con.SW_SHOWMAXIMIZED)
         if not is_minimized and not is_maximized:
@@ -624,20 +633,19 @@ def restore_window_verify(params:Dict[str,Any], context:ExecutionContext, result
                 confidence=0.95,
                 reason="Window confirmed as restored"
             )
-        else:  
-            state = "minimized" if is_minimized else 'maximized'                                                        
-            return VerifyResult(
-                verified=False,
-                confidence=0.90,
-                reason=f"Window is still {state}"
-            )
+        state = "minimized" if is_minimized else 'maximized'
+        return VerifyResult(
+            verified=False,
+            confidence=0.90,
+            reason=f"Window is still {state}"
+        )
     except Exception as e:
         return VerifyResult(
             verified=False,
             confidence=0.5,
             reason=f"Verification error: {str(e)}"
-        )    
-        
+        )
+
 """
 class CloseWindowHandler(ActionHandler):
     @property
@@ -681,6 +689,11 @@ def close_window_execute(params: Dict[str, Any], context: ExecutionContext)->Act
         hwnd = window.hwnd
         title = window.title
         window_manager = get_window_manager()
+        # For the verifier: only a window that was visible can be "closed by hiding".
+        try:
+            was_visible = bool(win32gui.IsWindowVisible(hwnd))
+        except Exception:
+            was_visible = True
         success = window_manager.close_window(hwnd)
 
         if success:
@@ -691,7 +704,8 @@ def close_window_execute(params: Dict[str, Any], context: ExecutionContext)->Act
                 data={
                     'hwnd': hwnd,
                     'title':title,
-                    'closed':True
+                    'closed':True,
+                    'was_visible': was_visible
                 },
                 method_used="window_manager"
             )
@@ -710,37 +724,46 @@ def close_window_execute(params: Dict[str, Any], context: ExecutionContext)->Act
         )
     
 def close_window_verify(params:Dict[str,Any], context:ExecutionContext, result: ActionResult)->VerifyResult:
+    # WM_CLOSE is posted asynchronously; slow apps (VS Code, Office) take
+    # seconds, tray apps hide instead of destroying the window, and unsaved work
+    # raises a "Save changes?" prompt. None of these may fail the step: a retry
+    # could escalate to terminate_app and lose the user's work. So: poll, count a
+    # hidden window as closed, and keep "still open" below the blocking threshold.
     hwnd = result.data.get("hwnd") if result.data else None
     if hwnd is None:
         return VerifyResult(
             verified=False,
-            confidence=0.9,
+            confidence=0.5,
             reason = "No hwnd in result to verify"
         )
     try:
         import time
-        time.sleep(0.2)
-
-        window_exists = win32gui.IsWindow(hwnd)
-
-        if not window_exists:
-            return VerifyResult(
-                verified=True,
-                confidence=0.95,
-                reason="Window confirmed as closed (no longer exists)"
-            )
-        else:
-            return VerifyResult(
-                verified=False,
-                confidence = 0.85,
-                reason= "Window still exists ( may have unsaved change dialogies )"
-            )
-        
+        import win32con
+        deadline = time.time() + 2.5
+        while True:
+            if not win32gui.IsWindow(hwnd):
+                return VerifyResult(verified=True, confidence=0.95,
+                                    reason="Window confirmed as closed (no longer exists)")
+            if result.data.get("was_visible", True) and not win32gui.IsWindowVisible(hwnd):
+                return VerifyResult(verified=True, confidence=0.85,
+                                    reason="Window is hidden (closed to the tray or closing)")
+            if time.time() >= deadline:
+                break
+            time.sleep(0.1)
+        popup = win32gui.GetWindow(hwnd, win32con.GW_ENABLEDPOPUP)
+        if popup and popup != hwnd:
+            return VerifyResult(verified=False, confidence=0.6,
+                                reason="The window is showing a dialog (e.g. unsaved changes); it was not closed")
+        return VerifyResult(
+            verified=False,
+            confidence=0.7,
+            reason="Window is still open after the close request"
+        )
     except Exception as e:
         return VerifyResult(
             verified = False,
             confidence= 0.5,
-            reason = f"Verificationerror: { str(e) }"
+            reason = f"Verification error: { str(e) }"
         )
 
 """──Added─────────────────────────────────────────────────────────────────────────────────────────

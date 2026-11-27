@@ -265,18 +265,24 @@ class WindowManager:
         def enum_callback(hwnd, found_window):
             if found_window: return
 
-            if not win32gui.IsWindowVisible(hwnd):
-                return
             try:
+                # Same filter as find_window: skips "Program Manager", IME and
+                # zero-size windows, which a bare visible+titled check accepted.
+                if not self._is_real_window(hwnd):
+                    return
                 _,window_pid = win32process.GetWindowThreadProcessId(hwnd)
                 if window_pid == pid:
-                    if win32gui.GetWindowText(hwnd):
-                        found_window.append(self._build_window_info(hwnd))
+                    info = self._build_window_info(hwnd)
+                    if info:
+                        found_window.append(info)
             except:
                 pass
-            found = []
-            win32gui.EnumWindows(enum_callback, found)
-            return found[0] if found else None
+        # These three lines used to be indented inside enum_callback, so the
+        # method itself always returned None: every launch waited the full
+        # timeout and launch_app_verify's PID check could never succeed.
+        found = []
+        win32gui.EnumWindows(enum_callback, found)
+        return found[0] if found else None
         
     def get_window_by_hwnd(self, hwnd: int) -> Optional[WindowInfo]:
         if not win32gui.IsWindow(hwnd):

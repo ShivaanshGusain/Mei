@@ -154,6 +154,10 @@ class MicroPlanner:
                 # executed event logs raw output like every other outcome does.
                 raw_call = {"action": action, "parameters": json.loads(json.dumps(self._sanitize_data(parameters), default=str))}
                 result = self._executor.execute_single_action(action, parameters, context)
+                # The window-domain check reads this title; a window tool may
+                # have just changed the current window, so refresh it first.
+                if context.current_window:
+                    context.set_variable("current_window_title", context.current_window.title)
                 is_ok, reason = verify_step(current_step, result, context)
                 self._report_attempt(current_step, attempt, "executed", raw_call, tool_names, grammar_used,
                                      result_success=bool(result.success), verify_ok=bool(is_ok),

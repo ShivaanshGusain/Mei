@@ -117,22 +117,37 @@ def web_navigate_execute(params: Dict[str, Any], context: ExecutionContext)-> Ac
 def web_navigate_verify(params: Dict[str,Any],
                         context:ExecutionContext,
                         result: ActionResult)-> VerifyResult:
-    """Verify the page loaded by checking URL and title."""
+    """Verify the page loaded, and that it is on the requested site."""
+    from ...verification import page_loaded, same_site
     if not result.success:
         return VerifyResult(verified=False, confidence=0.9,
                            reason=f"Navigation failed: {result.error}")
-
-    final_url = result.data.get("url", "")
+    final_url = result.data.get("url", "") or ""
     target_url = str(params["url"]).strip().lower()
     title = result.data.get("title", "")
-
-    if target_url in final_url.lower() or final_url != "about:blank":
+    if not page_loaded(final_url):
+        # The old check passed anything but about:blank, including "".
+        return VerifyResult(
+            verified=False, confidence=0.9,
+            reason=f"No page loaded (URL is '{final_url}')"
+        )
+    status = result.data.get("status")
+    if isinstance(status, int) and (status == 404 or status >= 500):
+        # Recorded, not blocking: this is the first response's status, and some
+        # sites render fine after an error status (SPA shells, retried 503s).
+        return VerifyResult(
+            verified=False, confidence=0.8,
+            reason=f"The page returned HTTP {status}"
+        )
+    if same_site(final_url, target_url):
         return VerifyResult(
             verified=True, confidence=0.9,
             reason=f"Page loaded: '{title}' at {final_url}"
         )
-    
+    # A different site may be a legitimate redirect (login page, country domain):
+    # recorded as unverified, not blocking.
     return VerifyResult(
         verified=False, confidence=0.7,
-        reason=f"Expected URL containing '{target_url}', got '{final_url}'"
+        reason=f"Expected a page on '{target_url}', got '{final_url}'"
     )
+
