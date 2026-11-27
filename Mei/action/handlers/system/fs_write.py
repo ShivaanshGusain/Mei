@@ -62,22 +62,64 @@ def create_validate(params):
       # Don't fail if it already exists — execute will handle idempotency
       return (True, None)
 
+def _as_bool(value) -> bool:
+      """is_dir may arrive as a string when no grammar constrains the call;
+      bool("false") is True, which would silently create a folder."""
+      if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes")
+      return bool(value)
+
 def create_execute(params, context):
       _, _, path = validate_path_safe(params["path"], allow_write=True)
-      is_dir = params.get("is_dir", False)
-      content = params.get("content", "")
+      is_dir = _as_bool(params.get("is_dir", False))
+      content = params.get("content") or ""
+      if not isinstance(content, str):
+            content = str(content)
 
       try:
+          # Checked BEFORE creating: afterwards the path always exists.
+          existed = path.exists()
           if is_dir:
+              if existed and not path.is_dir():
+                  # Reporting success here would claim a folder that isn't there.
+                  return ActionResult(
+                      success=False,
+                      error=f"Cannot create folder {path}: a file with that name already exists.",
+                      error_code="exists_as_file",
+                      method_used="filesystem"
+                  )
               path.mkdir(parents=True, exist_ok=True)
               return ActionResult(
                   success=True,
                   data={"path": str(path), "type": "directory",
-                        "already_existed": path.exists()},
+                        "already_existed": existed},
                   method_used="filesystem"
               )
           else:
-              if path.exists():
+              if existed:
+                  if path.is_dir():
+                      # The old code reported success here: a "navigate to Desktop"
+                      # step that misused this tool on the Desktop folder passed as
+                      # if a file had been created (16 times in the 2026-11-09 runs).
+                      return ActionResult(
+                          success=False,
+                          error=f"Cannot create file {path}: it is an existing folder.",
+                          error_code="exists_as_folder",
+                          method_used="filesystem"
+                      )
+                  if content and path.read_text(encoding="utf-8", errors="replace") != content:
+                      # Existing files are left untouched, so the requested
+                      # content was NOT written. Reporting success here would
+                      # be a false success; say what to do instead. (If the
+                      # file already holds exactly this content, it's done.)
+                      return ActionResult(
+                          success=False,
+                          error=(f"{path} already exists, so its content was not changed. "
+                                 f'Use write_to_file with mode="overwrite" to replace it, '
+                                 f'or mode="append" to add to it.'),
+                          error_code="exists_not_written",
+                          method_used="filesystem"
+                      )
                   return ActionResult(
                       success=True,
                       data={"path": str(path), "type": "file",

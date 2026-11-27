@@ -165,6 +165,10 @@ class MicroPlanner:
                 if result.success and is_ok:
                     current_step.status = StepExecutionStatus.COMPLETED
                     success = True
+                    # Clear the retry error once the step succeeds, so it doesn't
+                    # appear as "LAST ERROR" in the next step's first prompt.
+                    # (Healing sets it again before re-running a failed step.)
+                    context.set_variable("last_step_error", None)
 
                     # Track completed steps for planner context
                     completed = context.get_variable("completed_steps", [])

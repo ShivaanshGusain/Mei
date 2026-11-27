@@ -54,6 +54,14 @@ def path_matches(value: Any, target: str, case_insensitive: Optional[bool] = Non
     return t.endswith("/" + rel)
 
 
+def _as_bool(value: Any) -> bool:
+    """Same rule as Mei's create handler (fs_write._as_bool): the string
+    "false" is False. Plain bool("false") would be True."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
+
+
 def _arg_result(params: Dict[str, Any], name: str, rule: Dict[str, Any]) -> Dict[str, Any]:
     # An explicit null behaves like a missing key: the handler falls back to
     # the default (e.g. is_dir: null still creates a file).
@@ -62,7 +70,7 @@ def _arg_result(params: Dict[str, Any], name: str, rule: Dict[str, Any]) -> Dict
     if rule["kind"] == "path":
         correct = path_matches(value, rule["expected"])
     elif rule["kind"] == "bool":
-        correct = value is not None and bool(value) == rule["expected"]
+        correct = value is not None and _as_bool(value) == rule["expected"]
     else:
         correct = value == rule["expected"]
     return {"present": present, "correct": correct}

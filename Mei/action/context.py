@@ -39,6 +39,20 @@ class ExecutionContext:
         """
         self.start_time = datetime.now()
 
+    # Variables that describe ONE command's progress. The session-wide context
+    # keeps everything else on purpose (cwd, current window/URL, browser
+    # connection), but these must not leak into the next command: a stale
+    # matched_goal_id made an unrelated command update the wrong memory goal
+    # (and skip storing its own episode), and a stale error or heal context
+    # appeared in the next command's prompts. last_observation is kept: a
+    # follow-up like "now close it" can depend on the previous result.
+    COMMAND_SCOPED_VARIABLES = ("matched_goal_id", "last_step_error", "heal_context", "completed_steps")
+
+    def reset_command_state(self) -> None:
+        """Clear per-command variables at the start of a new top-level command."""
+        for key in self.COMMAND_SCOPED_VARIABLES:
+            self.variables.pop(key, None)
+
     @property
     def current_window(self) -> Optional[WindowInfo]:
         # If returns None, the handler should use get_foreground_window() or return an error

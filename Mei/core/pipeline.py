@@ -92,6 +92,7 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
     state     = get_state_machine()
 
     context.mark_command_start()
+    context.reset_command_state()
     state.set_state(AgentState.THINKING)
 
     if not (getattr(get_config(), "kuzu", None) and get_config().kuzu.enable_graph_memory):
@@ -266,6 +267,11 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                 print(f"[Pipeline] verify_macro rejected macro, decomposing fresh.")
 
     # ── Phase 2: No memory match or macro rejected — full decompose ───────────
+    # Every branch that uses the remembered goal returns above, so it is not used
+    # here (verify_macro rejected it, or it had no stored steps). Without this,
+    # the new command's outcome was recorded against that goal and its own
+    # episode was never stored.
+    context.set_variable("matched_goal_id", None)
     emit(EventType.MEMORY_PLAN_NOT_FOUND, source="Pipeline")
     sequence = extractor.decompose(text)
 

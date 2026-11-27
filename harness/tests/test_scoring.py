@@ -211,3 +211,13 @@ def test_summary_reports_first_step_mix():
     assert m["first_step_wording"] == {"navigate to user desktop": 2, "navigate to the desktop directory": 1}
     assert m["first_step_executed_action"] == {"change_directory": 2, "create_file_or_folder": 1}
     assert m["expected_tool_off_target_total"] == 1
+
+
+def test_string_is_dir_values_are_read_like_the_handler():
+    # Without a grammar (name_only / off), is_dir can arrive as a string.
+    # bool("false") is True; the handler treats "false" as False, so must the scorer.
+    folder = score_attempts([attempt("executed", {"path": TARGET, "is_dir": "false"}, result_success=True)], FOLDER)
+    file_ = score_attempts([attempt("executed", {"path": TARGET, "is_dir": "false"}, result_success=True)], FILE)
+    assert folder["first_attempt"]["args"]["is_dir"]["correct"] is False
+    assert file_["first_attempt"]["args"]["is_dir"]["correct"] is True
+    assert score_attempts([attempt("executed", {"path": TARGET, "is_dir": "true"}, result_success=True)], FOLDER)["first_attempt"]["call_correct"] is True
