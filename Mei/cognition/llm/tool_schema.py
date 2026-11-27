@@ -29,6 +29,26 @@ def grammar_mode() -> str:
     return mode if mode in GRAMMAR_MODES else DEFAULT_GRAMMAR_MODE
 
 
+def tool_call_system_prompt(mode: Optional[str] = None) -> str:
+    """System message for the planner's tool call, stating Mei's output format.
+
+    Without a system message, llama-cpp-python renders xLAM-2's own chat
+    template, which inserts a default system prompt asking for
+    [{"name": ..., "arguments": ...}] arrays, while Mei's prompt and grammar
+    require {"action": ..., "parameters": ...}. Sending this message replaces
+    that default, so the model gets one consistent instruction. no_tool is
+    mentioned only in the grammar mode that offers it.
+    """
+    mode = mode or grammar_mode()
+    text = ("You are the tool-calling step of Mei, a Windows desktop assistant. "
+            "For the step you are given, choose exactly one of the AVAILABLE ACTIONS and reply with "
+            'a single JSON object: {"action": "<tool name>", "parameters": {...}}. '
+            "Use only the parameters that tool accepts.")
+    if mode == "per_tool":
+        text += f' If none of the actions can do the step, reply with action "{NO_TOOL_ACTION}" and a short reason.'
+    return text + " Reply with the JSON object only."
+
+
 def _is_required(spec: Dict[str, Any]) -> bool:
     # Some handler schemas misspell the key; "requried" on type_text's text
     # would otherwise silently make a required argument optional.

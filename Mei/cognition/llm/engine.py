@@ -12,12 +12,13 @@ except ImportError:
 tracemalloc.start()
 #---------------------
 
-from llama_cpp import Llama
+from llama_cpp import Llama, LogitsProcessorList
 from llama_cpp.llama_grammar import LlamaGrammar
 
 from ...core.config import get_config
 from ...core.events import emit, subscribe, EventType
 from .tool_schema import build_tool_call_schema, grammar_mode
+from .json_stream import first_json_value_end
 from typing import List, Dict, Optional, Any, Union
 
 import threading
@@ -111,7 +112,8 @@ class LLMEngine:
             print(f"[{self._name}] chat() failed: {e}")
             return ""
         
-    def chat(self, messages: List[Dict[str, str]], system_prompt: str = None, max_tokens: int = None, temperature: float = None)-> str:
+    def chat(self, messages: List[Dict[str, str]], system_prompt: str = None, max_tokens: int = None, temperature: float = None,
+             stop_at_json_end: bool = False)-> str:
         if not self._load_model():
             return ""
         
@@ -127,6 +129,8 @@ class LLMEngine:
         temperature = temperature or self._temperature
 
         try:
+            if stop_at_json_end:
+                return self._chat_until_json_end(full_messages, max_tokens, temperature)
             output = self._model.create_chat_completion(
                 messages=full_messages,
                 max_tokens=max_tokens,
@@ -139,13 +143,60 @@ class LLMEngine:
             print(f"[{self._name}] chat() failed: {e}")
             return ""
     
+    def _chat_until_json_end(self, full_messages, max_tokens, temperature) -> str:
+        """Generate the reply, ending it as soon as its JSON value is complete.
+
+        A logits processor watches the generated tokens. Once the JSON value that
+        starts at the first '[' or '{' is complete (json_stream.py), it forces the
+        end-of-sequence token, so the model ends its reply there. This runs inside
+        the normal, non-streaming call: the tokens and the text decoding are
+        exactly those of a full generation, which only skips what the model would
+        have written after the JSON. If the processor never fires (no JSON, or
+        the library ignored it), the reply runs to its normal end, as before.
+        """
+        model = self._model
+        state = {"prompt_len": None, "done": False}
+
+        def stop_after_json(input_ids, scores):
+            n = len(input_ids)
+            if state["prompt_len"] is None:
+                state["prompt_len"] = n          # first call: the prompt alone
+                return scores
+            if not state["done"] and n > state["prompt_len"]:
+                last = model.detokenize([int(input_ids[-1])])
+                if b"]" in last or b"}" in last:  # a value can only close on a bracket
+                    generated = [int(tok) for tok in input_ids[state["prompt_len"]:]]
+                    text = model.detokenize(generated).decode("utf-8", errors="ignore")
+                    state["done"] = first_json_value_end(text) is not None
+            if not state["done"]:
+                return scores
+            eos = model.token_eos()
+            try:
+                forced = scores.copy()
+                forced.fill(float("-inf"))
+            except AttributeError:               # plain sequences (tests)
+                forced = [float("-inf")] * len(scores)
+            forced[eos] = 0.0
+            return forced
+
+        output = model.create_chat_completion(
+            messages=full_messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            logits_processor=LogitsProcessorList([stop_after_json]),
+        )
+        text = output["choices"][0]["message"]["content"]
+        if state["done"]:
+            print(f"[{self._name}] JSON complete after {first_json_value_end(text)} chars; stopped generation early")
+        return text.strip()
+
     def chat_json(self, messages: List[Dict[str, str]], system_prompt: str = None, max_retries: int = 2)->Optional[Union[Dict, List]]:
         json_system = system_prompt if system_prompt else ""
         if "json" not in json_system.lower():
             json_system += "\n\n Respond with valid JSON only. No other text."
         
         for attempt in range(max_retries + 1):
-            response = self.chat(messages, json_system, temperature=self._temperature)
+            response = self.chat(messages, json_system, temperature=self._temperature, stop_at_json_end=True)
 
             if not response:
                 continue

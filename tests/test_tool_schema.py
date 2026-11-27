@@ -110,3 +110,14 @@ def test_grammar_mode_from_env(monkeypatch, env, expected):
     else:
         monkeypatch.setenv("MEI_TOOL_GRAMMAR", env)
     assert grammar_mode() == expected
+
+
+def test_tool_call_system_prompt_states_meis_format_and_matches_the_grammar_mode():
+    from Mei.cognition.llm.tool_schema import tool_call_system_prompt
+    per_tool = tool_call_system_prompt("per_tool")
+    name_only = tool_call_system_prompt("name_only")
+    for text in (per_tool, name_only):
+        assert '{"action"' in text and '"parameters"' in text
+        assert '"name"' not in text and "arguments" not in text, "must not echo xLAM's native keys"
+    assert NO_TOOL_ACTION in per_tool
+    assert NO_TOOL_ACTION not in name_only, "name_only has no no_tool option to offer"
