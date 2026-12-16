@@ -2,8 +2,9 @@
 import errno
 import os
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Dict, Any, Tuple, Optional
+from urllib.parse import urlparse
 
 from ....core.config import ActionResult
 from ....core.events import emit, EventType
@@ -21,6 +22,11 @@ def _same_path(a, b) -> bool:
 def _alt_name(p: Path) -> Path:
     """A suggested other name next to p, e.g. 'app (2).log' (hint text only)."""
     return p.with_name(f"{p.stem} (2){p.suffix}")
+
+def _ext(p: Path) -> str:
+    """p's extension for hint text, keeping a '.tar.gz'-style double one."""
+    s = p.suffixes
+    return "".join(s[-2:]) if len(s) > 1 and s[-2].lower() == ".tar" else p.suffix
 
 def _rename_no_replace(src: str, dst: str) -> None:
     """os.rename that never replaces dst. On Windows (Mei's runtime) os.rename
@@ -134,9 +140,10 @@ def rename_move_execute(params, context):
 
     if _same_path(final, source):
         return _fail("same_path",
-                     f"{source} is already at {final}; nothing was moved. To rename it, give the "
-                     f"new name in 'destination'. (Names that differ only in letter case are the "
-                     f"same path on Windows.)")
+                     f"{source} is already at {final}; nothing was moved. To rename it, give "
+                     f"'destination' as its full new path: the folder {source.parent} followed by "
+                     f"the new name. (Names that differ only in letter case are the same path on "
+                     f"Windows.)")
     if source.is_dir() and source in final.parents:
         return _fail("invalid_destination",
                      f"Cannot move the folder {source} into itself ({final}). "
@@ -144,11 +151,23 @@ def rename_move_execute(params, context):
     if os.path.lexists(final):
         return _fail("destination_exists", _exists_msg(final))
     if source.is_file() and source.suffix and not final.suffix:
+        # Hint examples are full paths: the planner may copy them on its retry,
+        # and the executor resolves a bare name against the process folder
+        # (Mei's own, inside a write root), not the source's folder.
+        renamed = final.with_name(final.name + _ext(source))
+        if _same_path(renamed, source):
+            # 'report.txt' -> 'report', 'Makefile.bak' -> 'Makefile': the rename
+            # example would be the source itself, and moving it into a new folder
+            # of that name is not what was asked, so offer no example.
+            return _fail("destination_ambiguous",
+                         f"'{final}' does not exist, so nothing was moved. rename_or_move never "
+                         f"removes a file's extension, so {source.name} cannot be renamed to "
+                         f"'{final.name}'.")
         return _fail("destination_ambiguous",
                      f"'{final}' does not exist, so nothing was moved. To move {source.name} into "
                      f"a folder, give 'destination' as the full path including the file name "
                      f"(e.g. {final / source.name}); missing folders are created. To rename it, "
-                     f"include the extension (e.g. {final.name}{source.suffix}).")
+                     f"give the full new path including the extension (e.g. {renamed}).")
     try:
         final.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -202,48 +221,99 @@ def download_file_validate(params):
     )
     return (valid, err) if not valid else (True, None)
 
+def _content_length(headers):
+    """Content-Length as an int, or None when missing or malformed."""
+    try:
+        return int(headers.get("Content-Length"))
+    except (TypeError, ValueError):
+        return None
+
+def _new_temp_beside(dest: Path):
+    """Create a new, empty temporary file next to dest; returns (binary file, path).
+    Not tempfile.mkstemp: on Windows (Python 3.11) it takes a PermissionError for
+    a name clash and retries up to os.TMP_MAX times, so a folder Mei may not
+    write to could stall the step and then fail as FileExistsError."""
+    for _ in range(20):
+        tmp = dest.with_name(f".{dest.name[:40]}.{os.urandom(4).hex()}.part")
+        try:
+            return open(tmp, "xb"), str(tmp)
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "No free temporary file name", str(dest.parent))
+
 def download_file_execute(params, context):
+    """Download to a new file (1a.4). The body streams into a temporary file
+    next to the destination and is published with a no-replace rename only when
+    complete, so an existing file is never replaced and a failed download never
+    leaves a partial file under the final name."""
     import requests
     
     url = str(params["url"]).strip()
     _, _, dest = validate_path_safe(params["destination"], allow_write=True)
-    max_bytes = get_limits().max_download_size_mb * 1024 * 1024
-    
+    limit_mb = get_limits().max_download_size_mb
+    max_bytes = limit_mb * 1024 * 1024
+
+    # Refused before any network traffic.
+    if dest.is_dir():
+        name = PurePosixPath(urlparse(url).path).name or "downloaded_file"  # hint text only
+        return _fail("destination_is_folder",
+                     f"{dest} is a folder, so nothing was downloaded. Give 'destination' as the "
+                     f"full file path, e.g. {dest / name}.", "requests")
+    if os.path.lexists(dest):
+        return _fail("destination_exists",
+                     f"{dest} already exists, so nothing was downloaded (a download never replaces "
+                     f"an existing file). Give a different full path in 'destination', e.g. {_alt_name(dest)}.",
+                     "requests")
+
+    tmp_path = None
+    response = None
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
         response = requests.get(url, stream=True, timeout=30)
         response.raise_for_status()
         
-        # ── Check Content-Length header (advisory) ──
-        content_length = response.headers.get("Content-Length")
-        if content_length and int(content_length) > max_bytes:
-            return ActionResult(
-                success=False,
-                error=f"File too large: {int(content_length) / 1024 / 1024:.1f}MB "
-                      f"(limit: {get_limits().max_download_size_mb}MB)",
-                error_code="size_limit", method_used="requests"
-            )
-        
+        declared = _content_length(response.headers)
+        if declared is not None and declared > max_bytes:
+            return _fail("size_limit",
+                         f"File too large: {declared / 1024 / 1024:.1f}MB (limit: {limit_mb}MB). "
+                         f"Nothing was saved.", "requests")
+
+        # Created only now, so a failed request leaves no new empty folder.
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return _fail("invalid_destination",
+                         f"Cannot use {dest.parent} as the destination folder: {e}. "
+                         f"Nothing was downloaded.", "requests")
+        f, tmp_path = _new_temp_beside(dest)
         total = 0
-        with open(dest, "wb") as f:
+        with f:
             for chunk in response.iter_content(chunk_size=8192):
+                if not chunk:
+                    continue
                 total += len(chunk)
                 if total > max_bytes:
-                    f.close()
-                    try:
-                        os.unlink(str(dest))
-                    except OSError:
-                        pass
-                    return ActionResult(
-                        success=False,
-                        error=f"Download aborted at {total / 1024 / 1024:.1f}MB "
-                              f"(limit: {get_limits().max_download_size_mb}MB). "
-                              f"Content-Length header was "
-                              f"{'missing' if not content_length else 'inaccurate'}.",
-                        error_code="size_limit", method_used="requests"
-                    )
+                    return _fail("size_limit",
+                                 f"Download aborted at {total / 1024 / 1024:.1f}MB (limit: {limit_mb}MB). "
+                                 f"Content-Length header was "
+                                 f"{'missing' if declared is None else 'inaccurate'}. Nothing was saved.",
+                                 "requests")
                 f.write(chunk)
-        
+
+        # requests decodes gzip/deflate, so only an identity body can be
+        # compared with Content-Length.
+        encoding = (response.headers.get("Content-Encoding") or "identity").strip().lower()
+        if declared is not None and encoding == "identity" and total != declared:
+            return _fail("incomplete_download",
+                         f"Download incomplete: received {total} of {declared} bytes. "
+                         f"Nothing was saved.", "requests")
+
+        try:
+            _rename_no_replace(tmp_path, str(dest))
+        except FileExistsError:
+            return _fail("destination_exists",
+                         f"{dest} appeared while downloading; it was left untouched and the "
+                         f"download was discarded.", "requests")
+        tmp_path = None
         return ActionResult(
             success=True,
             data={
@@ -253,6 +323,10 @@ def download_file_execute(params, context):
             },
             method_used="requests"
         )
+    except PermissionError as e:
+        return _fail("permission_denied",
+                     f"Permission denied saving to {dest} ({e}); is the folder read-only or the "
+                     f"file locked by another program? Nothing was saved.", "requests")
     except requests.exceptions.Timeout:
         return ActionResult(
             success=False, error="Download timed out (30s)",
@@ -263,7 +337,23 @@ def download_file_execute(params, context):
             success=False, error=f"HTTP error: {e}",
             error_code="connection_error", method_used="requests"
         )
+    except requests.exceptions.RequestException as e:
+        # Mid-stream failures (connection reset, chunked-encoding errors).
+        return _fail("connection_error", f"Download failed: {e}. Nothing was saved.", "requests")
     except Exception as e:
         return ActionResult(
             success=False, error=str(e), method_used="requests"
         )
+    finally:
+        # Every failure path ends here: drop the temporary file (closed by the
+        # `with` above, which matters on Windows) and the connection.
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass

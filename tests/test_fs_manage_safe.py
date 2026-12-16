@@ -1,11 +1,12 @@
-"""1a.3: rename_or_move never replaces anything and fails honestly.
+"""1a.3 / 1a.4: rename_or_move and download_file never replace anything and
+fail honestly.
 
 Loads the real handler file (Mei/action/handlers/system/fs_manage.py), the real
 guardrail bridge (guardrails.py) and the real GuardrailsManager (its signed-yaml
 loader stubbed), with temporary write roots, so the source/destination rules
 run end to end on real temporary folders on any OS. On Linux os.rename would
 replace an existing file; the handler's own check is what is tested here (on
-Windows os.rename itself refuses).
+Windows os.rename itself refuses). Downloads use a fake `requests` module.
 """
 import errno
 import importlib.util
@@ -83,6 +84,17 @@ def move(fsm, src, dst):
     return fsm.rename_move_execute(params, None)
 
 
+def assert_full_path_examples(error, root):
+    """Every 'e.g.' in a hint is a full path. The planner sees the error on its
+    retry, and the executor resolves a bare name against the process folder
+    (Mei's own repo, itself inside a write root), not the source's folder, so a
+    copied bare-name example would move the file there and still pass."""
+    examples = error.split("e.g. ")[1:]
+    assert examples, error
+    for example in examples:
+        assert example.startswith(str(root)), (example, error)
+
+
 # ── what still works ─────────────────────────────────────────────────────────
 
 def test_rename_in_the_same_folder(fsm, root):
@@ -149,7 +161,8 @@ def test_second_move_into_a_folder_never_overwrites(fsm, root):
     assert not r2.success and r2.error_code == "destination_exists"
     assert (root / "dest" / "app.log").read_text() == "FIRST"
     assert (root / "b" / "app.log").read_text() == "SECOND"
-    assert "app (2).log" in r2.error and "'destination'" in r2.error
+    assert str(root / "dest" / "app (2).log") in r2.error and "'destination'" in r2.error
+    assert_full_path_examples(r2.error, root)
     assert "delete" not in r2.error.lower(), "the hint must not coach a destructive call"
 
 
@@ -214,7 +227,31 @@ def test_missing_extensionless_destination_is_ambiguous(fsm, root):
     r = move(fsm, root / "report.txt", root / "Archive")
     assert not r.success and r.error_code == "destination_ambiguous"
     assert not (root / "Archive").exists() and (root / "report.txt").read_text() == "R"
-    assert str(root / "Archive" / "report.txt") in r.error and "Archive.txt" in r.error
+    assert str(root / "Archive" / "report.txt") in r.error and str(root / "Archive.txt") in r.error
+    assert_full_path_examples(r.error, root)
+
+
+@pytest.mark.parametrize("name, new", [("report.txt", "report"),
+                                       ("Makefile.bak", "Makefile"),
+                                       ("archive.tar.gz", "archive")])
+def test_dropping_the_extension_offers_no_example(fsm, root, name, new):
+    # rename_or_move can't drop an extension. The old hint's rename example was
+    # then the source's own name ('Makefile.bak'): as a full path the retry hit
+    # same_path, as a bare name it landed in the process folder. Its folder
+    # example ('Makefile/Makefile.bak') would pass but isn't what was asked.
+    (root / name).write_text("R")
+    r = move(fsm, root / name, root / new)
+    assert not r.success and r.error_code == "destination_ambiguous"
+    assert "e.g." not in r.error and "extension" in r.error
+    assert os.listdir(root) == [name] and (root / name).read_text() == "R"
+
+
+def test_double_extension_is_kept_in_the_rename_example(fsm, root):
+    (root / "archive.tar.gz").write_bytes(b"x")
+    r = move(fsm, root / "archive.tar.gz", root / "backup")
+    assert not r.success and r.error_code == "destination_ambiguous"
+    assert str(root / "backup.tar.gz") in r.error and str(root / "backup.gz") not in r.error
+    assert_full_path_examples(r.error, root)
 
 
 def test_same_path_fails(fsm, root):
@@ -224,6 +261,9 @@ def test_same_path_fails(fsm, root):
                      (root / "d", root / "d")):
         r = move(fsm, src, dst)
         assert not r.success and r.error_code == "same_path", (src, dst)
+        # Asks for the full new path, not "the new name" (a bare name resolves
+        # against the process folder), and invents no name to copy.
+        assert "full new path" in r.error and str(src.parent) in r.error and "e.g." not in r.error
     assert (root / "a.txt").read_text() == "A" and (root / "d").is_dir()
 
 
@@ -269,3 +309,204 @@ def test_evaluator_on_move_results(fsm, evaluator, root):
     assert evaluator.verify_step(step, r, None, action="rename_or_move") == (True, "Success")
     r2 = move(fsm, root / "d" / "a.txt", root / "d")
     assert evaluator.verify_step(step, r2, None, action="rename_or_move")[0] is False
+
+
+# ══ 1a.4: download_file ══════════════════════════════════════════════════════
+
+class FakeExceptions:
+    class RequestException(IOError): pass          # as in requests
+    class Timeout(RequestException): pass
+    class HTTPError(RequestException): pass
+    class ConnectionError(RequestException): pass
+
+
+class FakeResp:
+    def __init__(self, chunks, headers=None, status_error=None, fail_at=None, on_chunk=None):
+        self.chunks, self.headers = chunks, dict(headers or {})
+        self.status_error, self.fail_at, self.on_chunk = status_error, fail_at, on_chunk
+        self.closed = False
+
+    def raise_for_status(self):
+        if self.status_error:
+            raise FakeExceptions.HTTPError(self.status_error)
+
+    def iter_content(self, chunk_size=8192):
+        for i, chunk in enumerate(self.chunks):
+            if self.fail_at == i:
+                raise FakeExceptions.ConnectionError("Connection reset by peer")
+            if self.on_chunk:
+                self.on_chunk(i)
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def http(monkeypatch):
+    """A fake `requests`; set http.resp before downloading. http.calls records get()."""
+    state = types.SimpleNamespace(resp=None, calls=[])
+    req = types.ModuleType("requests"); req.exceptions = FakeExceptions
+
+    def get(url, stream=False, timeout=None):
+        state.calls.append((url, stream, timeout))
+        return state.resp
+    req.get = get
+    monkeypatch.setitem(sys.modules, "requests", req)
+    return state
+
+
+def dl(fsm, dest, url="https://example.com/files/a.zip"):
+    params = {"url": url, "destination": str(dest)}
+    ok, err = fsm.download_file_validate(params)
+    assert ok, err
+    return fsm.download_file_execute(params, None)
+
+
+def test_download_streams_to_a_temp_file_then_publishes(fsm, root, http):
+    seen = []
+    http.resp = FakeResp([b"ab", b"cd"], {"Content-Length": "4", "Content-Type": "application/zip"},
+                         on_chunk=lambda i: seen.append(sorted(os.listdir(root))))
+    r = dl(fsm, root / "a.zip")
+    assert r.success and (root / "a.zip").read_bytes() == b"abcd"
+    assert r.data == {"url": "https://example.com/files/a.zip", "destination": str(root / "a.zip"),
+                      "size_bytes": 4, "content_type": "application/zip"}
+    # While streaming, only a hidden temp file existed; nothing under the final name.
+    assert len(seen[1]) == 1 and seen[1][0].startswith(".a.zip.") and seen[1][0].endswith(".part")
+    assert sorted(os.listdir(root)) == ["a.zip"] and http.resp.closed
+    assert http.calls == [("https://example.com/files/a.zip", True, 30)]
+
+
+def test_download_into_a_new_subfolder(fsm, root, http):
+    http.resp = FakeResp([b"ab"])
+    r = dl(fsm, root / "new" / "a.zip")
+    assert r.success and (root / "new" / "a.zip").read_bytes() == b"ab"
+
+
+def test_existing_destination_is_kept_and_nothing_is_requested(fsm, root, http):
+    (root / "a.zip").write_bytes(b"old")
+    http.resp = FakeResp([b"new"])
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "destination_exists"
+    assert str(root / "a (2).zip") in r.error and "full path" in r.error and "file name" not in r.error
+    assert_full_path_examples(r.error, root)
+    assert (root / "a.zip").read_bytes() == b"old" and http.calls == []
+
+
+def test_folder_destination_is_refused_with_a_suggested_name(fsm, root, http):
+    r = dl(fsm, root)
+    assert not r.success and r.error_code == "destination_is_folder"
+    assert str(root / "a.zip") in r.error and http.calls == []
+    assert_full_path_examples(r.error, root)
+
+
+def test_declared_size_over_the_limit(fsm, root, http):
+    http.resp = FakeResp([b"x"], {"Content-Length": str(2 * 1024 * 1024)})  # limit is 1 MB
+    r = dl(fsm, root / "new" / "a.zip")
+    assert not r.success and r.error_code == "size_limit"
+    assert os.listdir(root) == [], "no file, no temp file, and no new folder"
+
+
+def test_streamed_size_over_the_limit(fsm, root, http):
+    http.resp = FakeResp([b"x" * 600_000, b"x" * 600_000])  # no Content-Length
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "size_limit" and "Nothing was saved" in r.error
+    assert os.listdir(root) == []
+
+
+def test_connection_lost_mid_stream_leaves_nothing(fsm, root, http):
+    http.resp = FakeResp([b"ab", b"cd"], fail_at=1)
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "connection_error" and "Nothing was saved" in r.error
+    assert os.listdir(root) == [] and http.resp.closed
+
+
+def test_http_error_creates_no_folder(fsm, root, http):
+    http.resp = FakeResp([b"x"], status_error="404 Client Error: Not Found")
+    r = dl(fsm, root / "new" / "a.zip")
+    assert not r.success and r.error_code == "connection_error"
+    assert os.listdir(root) == [] and http.resp.closed
+
+
+def test_short_body_is_incomplete(fsm, root, http):
+    http.resp = FakeResp([b"ab"], {"Content-Length": "4"})
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "incomplete_download" and "2 of 4" in r.error
+    assert os.listdir(root) == []
+
+
+def test_compressed_body_skips_the_length_check(fsm, root, http):
+    # requests decodes gzip, so the decoded size differs from Content-Length.
+    http.resp = FakeResp([b"abcdef"], {"Content-Length": "4", "Content-Encoding": "gzip"})
+    assert dl(fsm, root / "a.zip").success
+
+
+def test_malformed_content_length_is_ignored(fsm, root, http):
+    http.resp = FakeResp([b"ab"], {"Content-Length": "abc"})
+    r = dl(fsm, root / "a.zip")
+    assert r.success and (root / "a.zip").read_bytes() == b"ab"
+
+
+def test_destination_appearing_mid_download_is_kept(fsm, root, http):
+    http.resp = FakeResp([b"ab", b"cd"],
+                         on_chunk=lambda i: (root / "a.zip").write_bytes(b"other") if i == 1 else None)
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "destination_exists" and "appeared" in r.error
+    assert (root / "a.zip").read_bytes() == b"other" and sorted(os.listdir(root)) == ["a.zip"]
+
+
+def test_destination_parent_that_is_a_file(fsm, root, http):
+    # mkdir raises FileExistsError here; it must not be reported as the
+    # destination having appeared.
+    (root / "a.txt").write_text("not a folder")
+    http.resp = FakeResp([b"ab"])
+    r = dl(fsm, root / "a.txt" / "b.zip")
+    assert not r.success and r.error_code == "invalid_destination"
+    assert (root / "a.txt").read_text() == "not a folder" and os.listdir(root) == ["a.txt"]
+
+
+def test_unwritable_folder_fails_at_once(fsm, root, http, monkeypatch):
+    calls = []
+
+    def denied(*args, **kwargs):
+        calls.append(args)
+        raise PermissionError(errno.EACCES, "Access is denied")
+    monkeypatch.setattr(fsm, "open", denied, raising=False)
+    http.resp = FakeResp([b"ab"])
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "permission_denied" and "Nothing was saved" in r.error
+    assert len(calls) == 1, "a PermissionError is not retried as a name clash"
+    assert os.listdir(root) == [] and http.resp.closed
+
+
+def test_temp_name_clash_is_retried(fsm, root, http, monkeypatch):
+    calls = []
+
+    def clash_once(path, mode="r", *args, **kwargs):
+        calls.append(str(path))
+        if len(calls) == 1:
+            raise FileExistsError(errno.EEXIST, "File exists", str(path))
+        return open(path, mode, *args, **kwargs)
+    monkeypatch.setattr(fsm, "open", clash_once, raising=False)
+    http.resp = FakeResp([b"ab"])
+    r = dl(fsm, root / "a.zip")
+    assert r.success and (root / "a.zip").read_bytes() == b"ab" and len(calls) == 2
+    assert sorted(os.listdir(root)) == ["a.zip"]
+
+
+def test_locked_publish_rename_removes_the_temp_file(fsm, root, http, monkeypatch):
+    # Windows: an antivirus or OneDrive lock on the fresh file.
+    def locked(src, dst):
+        raise PermissionError(errno.EACCES, "The process cannot access the file")
+    monkeypatch.setattr(fsm.os, "rename", locked)
+    http.resp = FakeResp([b"ab"])
+    r = dl(fsm, root / "a.zip")
+    assert not r.success and r.error_code == "permission_denied"
+    assert os.listdir(root) == []
+
+
+def test_evaluator_on_download_result(fsm, evaluator, root, http):
+    http.resp = FakeResp([b"ab"])
+    r = dl(fsm, root / "a.zip")
+    step = types.SimpleNamespace(domain="file", target=None, parameters={})
+    assert evaluator.verify_step(step, r, None, action="download_file") == (True, "Success")
