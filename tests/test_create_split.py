@@ -144,7 +144,9 @@ def test_retrieve_ranked_anchors_the_requested_create_tool(pb, monkeypatch):
     assert pb._retrieve_tools("Create a new folder named x", "file", top_k=3) == ["create_folder", "create_file", "list_files"]
     # No type word in the step: the better-scoring create tool is anchored.
     assert pb._retrieve_tools("Create notes on the Desktop", "file", top_k=3) == ["create_file", "list_files", "create_folder"]
-    # Other domains keep their single anchor.
+    # Other domains keep their single anchor (system's is the shell, which is
+    # off unless MEI_ENABLE_SHELL=1 since 1a.2; tests/test_retrieve_tools_policy.py).
+    monkeypatch.setenv("MEI_ENABLE_SHELL", "1")
     assert pb._retrieve_tools("Create a new folder named x", "system", top_k=3)[0] == "run_shell_command"
 
 

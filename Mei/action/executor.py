@@ -19,6 +19,7 @@ from .debug.logger import get_execution_logger
 # from .handlers.utility import get_util_handers
 
 from .handlers import register_all_tools #[TODO]
+from ..security.tool_policy import tool_disabled_message, disabled_tools
 
 
 DEFAULT_STEP_DELAY = 0.1
@@ -53,6 +54,11 @@ class PlanExecutor:
             print(f"[WARNING] Tools in catalog but not registered: {missing}")
             for ghost in missing:
                 TOOL_REGISTRY.pop(ghost, None)
+
+        # Phase 1a.2: registered, but off (not on menus, refused below).
+        off = sorted(disabled_tools() & set(self._tools))
+        if off:
+            print(f"[Executor] Off unless MEI_ENABLE_SHELL=1: {', '.join(off)}")
 
         if auto_subscribe:
             self.start()
@@ -179,6 +185,14 @@ class PlanExecutor:
                 success= False,
                 error = f"No handler for action: {action}"
             )
+
+        # Phase 1a.2: a tool switched off by policy is refused here, before any
+        # path rewriting or validation. The planner's menu already omits it, but
+        # Tier-1 memory replays (pipeline.py) call this with stored tool names.
+        disabled = tool_disabled_message(action)
+        if disabled:
+            return ActionResult(success=False, error=disabled,
+                                error_code="tool_disabled", method_used="policy")
         
         PATH_KEYS = ("path", "target_path", "destination", "source", "directory")
         for key in PATH_KEYS:

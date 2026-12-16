@@ -17,7 +17,7 @@ Tools without examples are scored exactly as before (description only).
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Sequence, Union
+from typing import Collection, Dict, List, Optional, Sequence, Union
 
 
 def _cos(a: Sequence[float], b: Sequence[float]) -> float:
@@ -43,8 +43,17 @@ def score_tools(
     return scores
 
 
-def rank_tools(scores: Dict[str, float], anchor: Optional[str], top_k: int) -> List[str]:
-    """Top-k tool names by score, with the domain anchor (if any) forced first."""
+def rank_tools(scores: Dict[str, float], anchor: Optional[str], top_k: int,
+               exclude: Collection[str] = ()) -> List[str]:
+    """Top-k tool names by score, with the domain anchor (if any) forced first.
+
+    Tools in exclude (switched off by policy, 1a.2) never appear, not even as
+    the anchor.
+    """
+    if exclude:
+        scores = {n: s for n, s in scores.items() if n not in exclude}
+        if anchor in exclude:
+            anchor = None
     # Same ordering as before this module existed (stable on ties).
     ranked = sorted(scores, key=scores.get, reverse=True)[:top_k]
     if anchor:

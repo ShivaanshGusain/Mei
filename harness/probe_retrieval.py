@@ -18,7 +18,9 @@ Groups:
                create_file, 1a.8) is anchored first on the menu; two cases have
                no type word, so the embeddings decide
 
-A case passes if any tool in `want` is on the 5-tool menu. Each case also
+A case passes if any tool in `want` is on the 5-tool menu; a wanted tool that
+policy switches off (1a.2: the shell tools unless MEI_ENABLE_SHELL=1) must
+instead be absent (row key expect_absent). Each case also
 shows its similarity to the closest TOOL_EXAMPLES phrasing; a held-out case
 above 0.9 is flagged as a near-copy (it would test memorisation, not
 generalisation). Writes a JSON
@@ -29,6 +31,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+
+from Mei.security.tool_policy import is_tool_enabled, shell_enabled
 
 NAV_TOOLS = ("change_directory", "open_folder")
 
@@ -78,6 +82,19 @@ CREATE_FIRST = [
 ]
 
 
+def switched_off(want) -> list:
+    """Wanted tools that policy has switched off (1a.2)."""
+    return [t for t in want if not is_tool_enabled(t)]
+
+
+def menu_passes(menu, want) -> bool:
+    """Any wanted tool is on the menu; a switched-off one must be absent."""
+    off = switched_off(want)
+    if off:
+        return not any(t in menu for t in off)
+    return any(t in menu for t in want)
+
+
 def main() -> None:
     from Mei.cognition.planning import prompt_builder as pb
     from Mei.cognition.tool_ranking import _cos
@@ -95,9 +112,10 @@ def main() -> None:
         after = pb._retrieve_tools(text, domain, top_k=5, use_examples=True)
         report.append({
             "group": group, "step": text, "domain": domain, "want": want,
+            "expect_absent": switched_off(want),
             "menu_before": before, "menu_after": after,
-            "pass_before": any(t in before for t in want),
-            "pass_after": any(t in after for t in want),
+            "pass_before": menu_passes(before, want),
+            "pass_after": menu_passes(after, want),
             # A navigation tool newly on a menu that didn't ask for one.
             "nav_intrusion": sorted(t for t in NAV_TOOLS
                                     if t in after and t not in before and t not in want),
@@ -106,6 +124,7 @@ def main() -> None:
             "nearest_example_sim": round(_cos(q, nearest[2]), 3) if nearest else None,
         })
 
+    print(f"shell tools: {'ON' if shell_enabled() else 'OFF'} (MEI_ENABLE_SHELL)")
     print(f"{'group':<10} {'before':<6} {'after':<6} step")
     for r in report:
         mark = lambda ok: "ok" if ok else "MISS"

@@ -60,3 +60,33 @@ def test_resolve_anchor_group():
     assert resolve_anchor("launch_app", "create_file") == "launch_app"
     assert resolve_anchor(None) is None
     assert resolve_anchor(()) is None
+
+
+# 1a.2: tools switched off by policy never reach a menu.
+POLICY_SCORES = {"run_shell_command": .9, "get_cwd": .8, "change_directory": .7, "open_folder": .6,
+                 "list_files": .5, "kill_process": .4, "x": .3}
+
+
+def test_excluded_tool_never_ranked():
+    off = {"run_shell_command", "kill_process"}
+    assert rank_tools(POLICY_SCORES, None, 5, exclude=off) == ["get_cwd", "change_directory", "open_folder",
+                                                               "list_files", "x"]
+    assert rank_tools(POLICY_SCORES, None, 7, exclude=off) == ["get_cwd", "change_directory", "open_folder",
+                                                               "list_files", "x"]
+
+
+def test_excluded_anchor_is_not_forced():
+    off = {"run_shell_command", "kill_process"}
+    assert rank_tools(POLICY_SCORES, "run_shell_command", 5, exclude=off) == [
+        "get_cwd", "change_directory", "open_folder", "list_files", "x"]
+    assert rank_tools(POLICY_SCORES, "kill_process", 2, exclude=off) == ["get_cwd", "change_directory"]
+    # An anchor that is not excluded is still forced first.
+    assert rank_tools(POLICY_SCORES, "x", 3, exclude=off) == ["x", "get_cwd", "change_directory"]
+
+
+def test_exclude_default_is_old_behaviour():
+    assert rank_tools(POLICY_SCORES, "run_shell_command", 5) == [
+        "run_shell_command", "get_cwd", "change_directory", "open_folder", "list_files"]
+    assert rank_tools(POLICY_SCORES, "kill_process", 3) == ["kill_process", "run_shell_command", "get_cwd"]
+    assert rank_tools(POLICY_SCORES, "kill_process", 3, exclude=()) == rank_tools(POLICY_SCORES, "kill_process", 3)
+    assert POLICY_SCORES["run_shell_command"] == .9, "the caller's scores are not modified"

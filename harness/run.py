@@ -14,6 +14,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from Mei.security.tool_policy import shell_enabled
+
 from .scoring import summarize
 from .supervisor import run_task
 from .tasks import REPO_ROOT, TASKS
@@ -72,6 +74,8 @@ def main() -> None:
         # so record that rather than claiming Mei's default.
         "grammar_requested": args.grammar or (f"inherited:{os.environ['MEI_TOOL_GRAMMAR']}"
                                               if os.environ.get("MEI_TOOL_GRAMMAR") else "default"),
+        # 1a.2: the runner inherits this shell's MEI_ENABLE_SHELL.
+        "shell_enabled": shell_enabled(),
         # Which Phase 1p arm this batch ran, so batches are not identified only
         # by their --out folder name.
         "llm_env": llm_env(),

@@ -7,6 +7,7 @@ from ...action.context import ExecutionContext
 from ..llm.tool_schema import NO_TOOL_ACTION, grammar_mode
 from ..tool_ranking import rank_tools, score_tools, resolve_anchor
 from ..fs_request import requested_fs_type, requested_fs_type_in_text, CREATE_TOOL_FOR_TYPE, FOLDER
+from ...security.tool_policy import disabled_tools, is_tool_enabled
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TOOL_REGISTRY  — one-line descriptions, used for embedding & similarity search
@@ -269,6 +270,17 @@ DOMAIN_ANCHOR = {
     "utility": "wait",
 }
 
+
+def _domain_anchor(domain: str):
+    """The domain's anchor (a name or a group) without the tools policy has
+    switched off, or None if nothing is left. system's run_shell_command is
+    off by default since 1a.2 (Mei/security/tool_policy.py)."""
+    anchor = DOMAIN_ANCHOR.get(domain)
+    if isinstance(anchor, (tuple, list)):
+        return tuple(t for t in anchor if is_tool_enabled(t)) or None
+    return anchor if anchor and is_tool_enabled(anchor) else None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Tool embedding cache  — populated once on first call to _embed_tools()
 # ─────────────────────────────────────────────────────────────────────────────
@@ -315,8 +327,9 @@ def _retrieve_tools(step_description: str, domain: str, top_k: int = 5,
     TOOL_EXAMPLES, with the domain anchor always at position 0. For the file
     domain's create_folder / create_file group, the one the step's own words
     ask for goes first (Mei/cognition/fs_request.py), else the better-scoring one.
+    Tools switched off by policy (1a.2) are never returned, not even as anchor.
     """
-    group = DOMAIN_ANCHOR.get(domain)
+    group = _domain_anchor(domain)
     preferred = CREATE_TOOL_FOR_TYPE.get(requested_fs_type_in_text(step_description))
 
     def _fallback() -> list:
@@ -332,7 +345,8 @@ def _retrieve_tools(step_description: str, domain: str, top_k: int = 5,
 
     try:
         scores = retrieval_scores(step_description, use_examples=use_examples)
-        return rank_tools(scores, resolve_anchor(group, preferred, scores), top_k)
+        return rank_tools(scores, resolve_anchor(group, preferred, scores), top_k,
+                          exclude=disabled_tools())
 
     except Exception as e:
         print(f"[PromptBuilder] _retrieve_tools failed: {e}")
