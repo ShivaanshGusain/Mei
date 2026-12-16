@@ -6,7 +6,9 @@ unless MEI_ENABLE_SHELL=1 is set (exact value; read on every call, like
 MEI_TOOL_GRAMMAR and MEI_TOOL_VERIFY). Off means: never on the planner's menu
 (prompt_builder._retrieve_tools) and refused by
 PlanExecutor.execute_single_action, which Tier-1 memory replays call with
-stored tool names. The tools stay registered.
+stored tool names. A 'system' step that carries a shell command fails
+before the planner is asked (shell_step_refusal, used by the microplanner).
+The tools stay registered.
 
 Pure (no Windows imports), so it can be unit-tested anywhere.
 """
@@ -45,3 +47,24 @@ def tool_disabled_message(name: str) -> Optional[str]:
             f"default because they can run arbitrary code. The user can enable them by "
             f"starting Mei with {SHELL_ENV}=1. Use another tool, or report that this step "
             f"can't be done.")
+
+
+def shell_step_refusal(domain: str, parameters) -> Optional[str]:
+    """None, or why a step can't run at all while the shell is off.
+
+    A 'system' step that carries a shell command (parameters["command"], from
+    the task breakdown or from a stored shell step that memory replays) needs
+    run_shell_command. Its menu has no shell tool, and an unrelated tool that
+    ran would still pass, because verify_step has no check for 'system' steps.
+    The microplanner fails such a step before it asks the planner.
+    """
+    if shell_enabled() or domain != "system" or not isinstance(parameters, dict):
+        return None
+    command = parameters.get("command")
+    if isinstance(command, (list, tuple)):
+        command = " ".join(str(part) for part in command)
+    if not isinstance(command, str) or not command.strip():
+        return None
+    return (f"This step needs the shell command '{command.strip()}', but run_shell_command is "
+            f"turned off because it can run arbitrary code. The user can enable it by "
+            f"starting Mei with {SHELL_ENV}=1.")

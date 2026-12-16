@@ -60,3 +60,31 @@ def test_gated_names_are_real_tools():
     for name in FOUR:
         assert re.search(rf'name="{name}"', handlers), name
         assert f'"{name}":' in catalog, name
+
+
+def test_shell_step_refusal_when_off(monkeypatch):
+    monkeypatch.delenv("MEI_ENABLE_SHELL", raising=False)
+    msg = tp.shell_step_refusal("system", {"command": "npm install", "cwd": "C:/proj"})
+    assert msg and "'npm install'" in msg and "run_shell_command" in msg and "MEI_ENABLE_SHELL=1" in msg
+    assert "'git status'" in tp.shell_step_refusal("system", {"command": ["git", "status"]})
+
+
+@pytest.mark.parametrize("domain, params", [
+    ("system", {}),                                 # get_cwd / get_system_info steps
+    ("system", {"direction": "down"}),              # fast path 'scroll down'
+    ("system", {"command": "  "}),
+    ("system", {"command": None}),
+    ("system", {"command": []}),
+    ("system", None),
+    ("system", ["npm install"]),
+    ("input", {"command": "npm install"}),          # typing into a terminal is not a shell call
+    ("file", {"command": "npm install"}),
+])
+def test_shell_step_refusal_leaves_other_steps_alone(monkeypatch, domain, params):
+    monkeypatch.delenv("MEI_ENABLE_SHELL", raising=False)
+    assert tp.shell_step_refusal(domain, params) is None
+
+
+def test_shell_step_refusal_never_when_on(monkeypatch):
+    monkeypatch.setenv("MEI_ENABLE_SHELL", "1")
+    assert tp.shell_step_refusal("system", {"command": "npm install"}) is None

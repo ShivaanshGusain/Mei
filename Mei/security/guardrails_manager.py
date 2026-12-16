@@ -91,6 +91,32 @@ def _build_ruleset(config:Dict[str,Any])->GuardrailRuleset:
     )
 
 
+def _restricted_flag_hit(token: str, blocked) -> Optional[str]:
+    """The restricted flag a command-line token uses, if any (Phase 1a.2b).
+
+    Whole-token matching let 'python -cprint(1)' (attached value),
+    'python -Bc ...' (clustered short options), 'git clone --upload-pack=cmd'
+    (--opt=value) and 'git clone --upl=cmd' (git accepts any unambiguous
+    prefix of a long option) through. This leans towards false positives: any
+    short-option cluster containing the letter counts, wherever the token is.
+    It does not make the shell safe; the shell tools stay off by default.
+    """
+    t = token.strip("\"'").lower()
+    for flag in sorted(blocked):
+        f = flag.lower()
+        if f.startswith("--"):
+            name = t.split("=", 1)[0]
+            # The flag itself, --flag=value, or an abbreviation of it (not a bare '--').
+            if len(name) > 2 and name.startswith("--") and f.startswith(name):
+                return flag
+        elif len(f) == 2 and f[0] == "-":
+            if t.startswith("-") and not t.startswith("--") and f[1] in t[1:]:
+                return flag
+        elif t == f:
+            return flag
+    return None
+
+
 class GuardrailsManager:
     """
     Singleton, provides validation methods against the current ruleset.
@@ -183,8 +209,9 @@ class GuardrailsManager:
 
         blocked_flags = rules.restricted_flags.get(executable, frozenset())
         for tok in tokens[1:]:
-            if tok.lower() in blocked_flags:
-                return (False, f"Flag '{tok}' is restricted for '{executable}'")
+            hit = _restricted_flag_hit(tok, blocked_flags)
+            if hit:
+                return (False, f"Flag '{tok}' is restricted for '{executable}' (matches '{hit}')")
 
         return (True, None)
 

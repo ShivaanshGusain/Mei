@@ -8,6 +8,7 @@ from ...core.cancellation import get_cancellation_token
 from ..llm.engine import get_llm_engine
 from ..llm.tool_schema import NO_TOOL_ACTION, tool_call_system_prompt
 from ..fs_request import create_type_mismatch
+from ...security.tool_policy import shell_step_refusal
 from .prompt_builder import build_step_prompt
 from .evaluator import verify_step, sequence_has_verified_evidence, is_verifiable_domain
 from ...action.executor import get_executor
@@ -71,7 +72,17 @@ class MicroPlanner:
             success = False
             last_failed_call: Optional[tuple] = None
 
-            while current_step.retry_count <= current_step.max_retries:
+            # 1a.2: with the shell off, a system step that carries a shell
+            # command fails here, before the planner is asked (also when memory
+            # replays a stored shell step). Its menu has no shell tool, and an
+            # unrelated tool that ran would pass: 'system' steps have no check.
+            refusal = shell_step_refusal(current_step.domain, current_step.parameters)
+            if refusal:
+                tool_call = None
+                context.set_variable("last_step_error", refusal)
+                print(f"[MicroPlanner] Step refused before planning: {refusal}")
+
+            while not refusal and current_step.retry_count <= current_step.max_retries:
                 prompt, tool_names = build_step_prompt(current_step, context)
                 self._current_prompt = prompt
                 tool_schemas = {}

@@ -107,6 +107,8 @@ def export_dataset(
     from Mei.memory.graph.connection import get_kuzu_connection
     # Not TOOL_REGISTRY: prompt_builder's imports are heavy (embedder).
     from Mei.cognition.fs_request import LEGACY_CREATE_TOOL
+    # Pure module: the tools _retrieve_tools leaves off menus (1a.2).
+    from Mei.security.tool_policy import disabled_tools
 
     conn = get_kuzu_connection()
     output_file = Path(output_path)
@@ -136,6 +138,8 @@ def export_dataset(
     domain_counts = defaultdict(int)
     skipped_goals = 0
     skipped_retired = 0
+    skipped_disabled = 0
+    switched_off = disabled_tools()
 
     with open(output_file, "w", encoding="utf-8") as f:
         for goal_row in goals:
@@ -187,6 +191,12 @@ def export_dataset(
             # is_dir was a ~50/50 guess. Skip the whole goal.
             if any(r.get("tool_name") == LEGACY_CREATE_TOOL for r in steps):
                 skipped_retired += 1
+                continue
+
+            # Same for a tool switched off by policy (1a.2: the shell tools
+            # unless MEI_ENABLE_SHELL=1): the rebuilt menu leaves it out.
+            if any(r.get("tool_name") in switched_off for r in steps):
+                skipped_disabled += 1
                 continue
 
             # Check all observations succeeded (if only_successful=True)
@@ -255,6 +265,7 @@ def export_dataset(
     print(f"  Total training examples: {total_examples}")
     print(f"  Goals skipped (insufficient/failed): {skipped_goals}")
     print(f"  Goals skipped (retired tool): {skipped_retired}")
+    print(f"  Goals skipped (tool switched off, MEI_ENABLE_SHELL): {skipped_disabled}")
     print(f"  Domain breakdown:")
     for domain, count in sorted(domain_counts.items()):
         print(f"    {domain:12s}: {count} examples")
