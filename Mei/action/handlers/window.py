@@ -738,7 +738,6 @@ def close_window_verify(params:Dict[str,Any], context:ExecutionContext, result: 
         )
     try:
         import time
-        import win32con
         deadline = time.time() + 2.5
         while True:
             if not win32gui.IsWindow(hwnd):
@@ -750,8 +749,9 @@ def close_window_verify(params:Dict[str,Any], context:ExecutionContext, result: 
             if time.time() >= deadline:
                 break
             time.sleep(0.1)
-        popup = win32gui.GetWindow(hwnd, win32con.GW_ENABLEDPOPUP)
-        if popup and popup != hwnd:
+        # Not GetWindow(GW_ENABLEDPOPUP): it also returns WinUI "PopupHost"
+        # windows, which Win11 Notepad owns, so it reported dialogs that weren't there.
+        if get_window_manager().find_owned_dialog(hwnd):
             return VerifyResult(verified=False, confidence=0.6,
                                 reason="The window is showing a dialog (e.g. unsaved changes); it was not closed")
         return VerifyResult(

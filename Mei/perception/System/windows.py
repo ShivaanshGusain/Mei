@@ -5,6 +5,50 @@ from typing import Dict, List, Optional
 import win32gui, win32con, win32process, win32api
 import psutil
 from ...core.events import EventType, emit
+from .window_filter import WindowFacts, app_window_reject_reason, dialog_reject_reason
+
+_DWMWA_CLOAKED = 14   # DWMWINDOWATTRIBUTE: DWM hides the window (UWP ghost frames, Start/Search hosts, other virtual desktops)
+
+
+def _dwm_cloaked(hwnd: int) -> int:
+    """Nonzero if DWM cloaks the window. 0 when it isn't, or on any failure,
+    so an API problem never hides a real window."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        value = wintypes.DWORD(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd), wintypes.DWORD(_DWMWA_CLOAKED),
+            ctypes.byref(value), ctypes.sizeof(value))
+        return int(value.value) if hr == 0 else 0
+    except Exception:
+        return 0
+
+
+def _read(fn, *args, default=0):
+    """One optional win32 read, or `default` if it fails. pywin32 can raise
+    instead of returning 0 (e.g. GetWindow when there is no owner), and a fact
+    that can't be read must never hide a real window (fail open)."""
+    try:
+        return fn(*args) or default
+    except Exception:
+        return default
+
+
+def _window_facts(hwnd: int) -> WindowFacts:
+    rect = win32gui.GetWindowRect(hwnd)
+    return WindowFacts(
+        title=win32gui.GetWindowText(hwnd),
+        class_name=_read(win32gui.GetClassName, hwnd, default=""),
+        style=_read(win32gui.GetWindowLong, hwnd, win32con.GWL_STYLE),
+        exstyle=_read(win32gui.GetWindowLong, hwnd, win32con.GWL_EXSTYLE),
+        width=rect[2] - rect[0],
+        height=rect[3] - rect[1],
+        owner=_read(win32gui.GetWindow, hwnd, win32con.GW_OWNER),
+        cloaked=_dwm_cloaked(hwnd),
+        visible=bool(win32gui.IsWindowVisible(hwnd)),
+    )
+
 
 class WindowManager:
     def __init__(self):
@@ -267,7 +311,8 @@ class WindowManager:
 
             try:
                 # Same filter as find_window: skips "Program Manager", IME and
-                # zero-size windows, which a bare visible+titled check accepted.
+                # zero-size windows, which a bare visible+titled check accepted,
+                # and WinUI "PopupHost" / tool / cloaked windows (1a.9).
                 if not self._is_real_window(hwnd):
                     return
                 _,window_pid = win32process.GetWindowThreadProcessId(hwnd)
@@ -330,32 +375,38 @@ class WindowManager:
         return windows[0] if windows else None
      
     def _is_real_window(self, hwnd: int) -> bool:
-        # Must be visible
+        # Cheap checks first: most enumerated windows are hidden or untitled.
         if not win32gui.IsWindowVisible(hwnd):
             return False
-        
-        # Must have title
-        title = win32gui.GetWindowText(hwnd)
-        if not title or len(title.strip()) == 0:
+        if not win32gui.GetWindowText(hwnd).strip():
             return False
-        
-        # Skip known system windows
-        skip_titles = ["program manager", "windows input experience", 
-                    "msctfime ui", "default ime"]
-        if title.lower() in skip_titles:
-            return False
-        
-        # Must have size
+        # Then the full rules (window_filter.py): also drops WinUI "PopupHost"
+        # windows, tool windows, cloaked windows and tiny owned popups.
         try:
-            rect = win32gui.GetWindowRect(hwnd)
-            width = rect[2] - rect[0]
-            height = rect[3] - rect[1]
-            if width <= 0 or height <= 0:
-                return False
-        except:
+            return app_window_reject_reason(_window_facts(hwnd)) is None
+        except Exception:
             return False
-        
-        return True
+
+    def find_owned_dialog(self, owner_hwnd: int) -> Optional[int]:
+        """hwnd of a dialog owned by owner_hwnd (Save As, "save changes?"), or None.
+        Replaces GetWindow(GW_ENABLEDPOPUP), which returns the first owned popup,
+        e.g. a WinUI "PopupHost", so it reported a dialog on an open Win11 Notepad.
+        Every directly owned window is checked, so a real dialog behind any
+        number of PopupHosts is still found."""
+        owned: List[int] = []
+
+        def enum_callback(hwnd, acc):
+            if hwnd != owner_hwnd and _read(win32gui.GetWindow, hwnd, win32con.GW_OWNER) == owner_hwnd:
+                acc.append(hwnd)
+            return True   # a false int would stop pywin32's EnumWindows (and can raise)
+        win32gui.EnumWindows(enum_callback, owned)
+        for hwnd in owned:
+            try:
+                if dialog_reject_reason(_window_facts(hwnd)) is None:
+                    return hwnd
+            except Exception:
+                continue
+        return None
     
 _window_manager_instance: Optional[WindowManager] = None
 
