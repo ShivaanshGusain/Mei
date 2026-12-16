@@ -1,9 +1,10 @@
 """Which registered tools Mei may offer the planner and run (Phase 1a.2).
 
-The shell and background-process tools run arbitrary code, and nothing asks
-the user first. Until the 1a.5 permission gate covers them, they are off
+The shell and background-process tools run arbitrary code. They are off
 unless MEI_ENABLE_SHELL=1 is set (exact value; read on every call, like
-MEI_TOOL_GRAMMAR and MEI_TOOL_VERIFY). Off means: never on the planner's menu
+MEI_TOOL_GRAMMAR and MEI_TOOL_VERIFY); when on, the 1a.5 permission gate
+(permission.py) still asks the user before each command runs, and refuses
+it when nobody can be asked. Off means: never on the planner's menu
 (prompt_builder._retrieve_tools) and refused by
 PlanExecutor.execute_single_action, which Tier-1 memory replays call with
 stored tool names. A 'system' step that carries a shell command fails

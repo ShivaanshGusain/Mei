@@ -29,6 +29,8 @@ def run_headless() -> None:
     working_memory = get_working_memory()
     executor = get_executor()
     print(f"Executor ready: {len(executor.list_actions())} tools registered")
+    print("Note: deleting, overwriting, ending apps and shell commands need approval in the TUI; "
+          "headless mode refuses them.")
 
     emit(EventType.AGENT_STARTED, source="headless")
     start_pipeline()

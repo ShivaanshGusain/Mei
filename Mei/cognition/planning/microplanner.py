@@ -15,6 +15,7 @@ from ...action.executor import get_executor
 from ...action.context import ExecutionContext
 from ...core.state import get_state_machine, AgentState
 from ...core.config import VerifyResult
+from ...security.permission import USER_DECISION_CODES
 
 class MicroPlanner:
     def __init__(self):
@@ -71,6 +72,7 @@ class MicroPlanner:
             current_step.status = StepExecutionStatus.RUNNING
             success = False
             last_failed_call: Optional[tuple] = None
+            declined: Optional[str] = None  # 1a.5: the user's "no" ends the command
 
             # 1a.2: with the shell off, a system step that carries a shell
             # command fails here, before the planner is asked (also when memory
@@ -185,7 +187,7 @@ class MicroPlanner:
                 is_ok, reason = verify_step(current_step, result, context, action=action)
                 self._report_attempt(current_step, attempt, "executed", raw_call, tool_names, grammar_used,
                                      result_success=bool(result.success), verify_ok=bool(is_ok),
-                                     error=result.error)
+                                     error=result.error, error_code=result.error_code)
 
                 print(f"[MicroPlanner X-RAY] Result: success={result.success}, error={result.error}, method={result.method_used}")
                 print(f"[MicroPlanner X-RAY] Verify: ok={is_ok}, reason={reason}")
@@ -253,6 +255,13 @@ class MicroPlanner:
                     last_failed_call = call_signature
                     current_step.retry_count += 1
                     context.set_variable("last_step_error", result.error or reason)
+                    if result.error_code in USER_DECISION_CODES:
+                        # 1a.5: the user declined (or could not be asked). Another
+                        # attempt would only ask again, or look for a way around
+                        # the answer (e.g. a shell 'del' after a denied delete).
+                        declined = result.error
+                        print("[MicroPlanner X-RAY] Not allowed by the user; stopping this command.")
+                        break
                     print(f"[MicroPlanner X-RAY] Retry {current_step.retry_count}/{current_step.max_retries}")
 
             if not success:
@@ -261,13 +270,15 @@ class MicroPlanner:
                      action=tool_call.get("action", "") if isinstance(tool_call, dict) else "",
                      parameters=tool_call.get("parameters", {}) if isinstance(tool_call, dict) else {},
                      error=context.get_variable("last_step_error", "unknown error"))
-                emit(EventType.PLAN_FAILED, source="MicroPlanner")
+                emit(EventType.PLAN_FAILED, source="MicroPlanner",
+                     **({"reason": declined, "error": declined} if declined else {}))
 
                 # If this sequence was a Tier 2/3 replay of a remembered goal,
                 # the failure must count against it — otherwise a goal that
                 # broke keeps accumulating historical trust it no longer earns.
+                # A "no" from the user (1a.5) says nothing about the procedure.
                 matched_goal_id = context.get_variable("matched_goal_id")
-                if matched_goal_id:
+                if matched_goal_id and not declined:
                     try:
                         from ...memory.graph.procedural import update_goal_stats
                         update_goal_stats(

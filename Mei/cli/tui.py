@@ -34,7 +34,8 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Vertical
 from textual.message import Message
-from textual.widgets import Footer, Header, Input
+from textual.screen import ModalScreen
+from textual.widgets import Button, Footer, Header, Input, Label, Static
 
 from ..core.cancellation import get_cancellation_token
 from ..core.events import EventType, emit, get_event_bus, subscribe
@@ -104,6 +105,87 @@ class TUILoggingHandler(logging.Handler):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Permission gate (Phase 1a.5): the executor asks from the worker thread
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ConfirmActionRequest(Message):
+    """Posted from the worker thread: show the dialog for one gated tool call."""
+
+    def __init__(self, request, decide) -> None:
+        super().__init__()
+        self.request = request
+        self.decide = decide
+
+
+class ConfirmActionClose(Message):
+    """Posted from the worker thread when it stopped waiting (timeout/cancel)."""
+
+    def __init__(self, request_id: str) -> None:
+        super().__init__()
+        self.request_id = request_id
+
+
+class ActionConfirmScreen(ModalScreen):
+    """Asks the user to allow ONE destructive tool call, exactly as shown."""
+
+    # Deny has focus: Enter pressed while the dialog pops up during typing
+    # denies (Textual's Button reacts to Enter only; Space and letters do
+    # nothing). The App's Esc (cancel) is inactive under a modal, so the
+    # dialog has its own.
+    AUTO_FOCUS = "#deny"
+    BINDINGS = [Binding("escape", "deny", "Deny", show=True)]
+    CSS = """
+    ActionConfirmScreen { align: center middle; }
+    #dialog {
+        background: $surface;
+        border: thick $warning;
+        padding: 1 3;
+        width: 80;
+        height: auto;
+    }
+    #title { text-style: bold; margin-bottom: 1; }
+    #summary { margin-bottom: 1; }
+    .detail { color: $text-muted; }
+    #note { color: $text-muted; margin-top: 1; margin-bottom: 1; }
+    """
+
+    def __init__(self, request) -> None:
+        super().__init__()
+        self._request = request
+        self.expired = False
+
+    def compose(self) -> ComposeResult:
+        r = self._request
+        with Vertical(id="dialog"):
+            yield Label("Mei wants to do this. Allow it?", id="title")
+            # markup=False: paths and commands are shown exactly as they will
+            # run. Textual markup would eat "[Old]" or "$a[$i]", and Rich's
+            # escape() does not match Textual's markup rules.
+            yield Static(r.summary, id="summary", markup=False)
+            for line in r.details:
+                yield Static(line, classes="detail", markup=False)
+            yield Static(f"Allowing covers this one action only. No answer in {r.timeout_s:.0f} s means Deny.",
+                         id="note")
+            yield Button("Deny", variant="primary", id="deny")
+            yield Button("Allow once", variant="error", id="allow")
+
+    # Screen.dismiss pops the TOP screen. A click already queued when the
+    # worker's timeout closed this dialog must not pop a second screen.
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if self.is_active:
+            self.dismiss(event.button.id == "allow")
+
+    def action_deny(self) -> None:
+        if self.is_active:
+            self.dismiss(False)
+
+    def on_screen_resume(self) -> None:
+        # Timed out while another screen was on top: close as soon as it is visible.
+        if self.expired:
+            self.dismiss(None)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Main TUI application
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -116,7 +198,9 @@ class MeiTUI(App):
 
     BINDINGS = [
         Binding("escape",  "cancel_execution", "Cancel",      show=True),
-        Binding("ctrl+q",  "quit",             "Quit",        show=True),
+        # priority, as in Textual's default: Ctrl+Q also quits under a modal
+        # (e.g. the 1a.5 confirmation dialog, whose wait on_unmount ends).
+        Binding("ctrl+q",  "quit",             "Quit",        show=True, priority=True),
         Binding("ctrl+l",  "clear_trace",      "Clear trace", show=True),
     ]
 
@@ -136,6 +220,11 @@ class MeiTUI(App):
         self._teaching_name: Optional[str] = None
         self._teaching_steps: list = []
         self._teaching_subscriber = None
+
+        # Permission gate (Phase 1a.5)
+        self._ui_thread_id: Optional[int] = None
+        self._confirmer = None
+        self._action_confirms: dict = {}
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -169,6 +258,8 @@ class MeiTUI(App):
         logging.root.addHandler(self._logging_handler)
         get_event_bridge().attach(self)
 
+        self._install_confirmer()
+
         # Gate input during bootstrap
         self.query_one(Input).disabled = True
         self.query_one(TracePane).write(
@@ -196,6 +287,10 @@ class MeiTUI(App):
         sys.stderr = self._original_stderr
         if self._logging_handler:
             logging.root.removeHandler(self._logging_handler)
+        from ..security.permission import set_confirmer
+        set_confirmer(None)
+        if self._confirmer is not None:
+            self._confirmer.close()   # wakes a worker waiting for an answer: not allowed
         self._cmd_queue.put(None)  # shutdown signal to worker
 
     def _bootstrap_agent(self) -> None:
@@ -224,6 +319,51 @@ class MeiTUI(App):
         self.query_one(TracePane).on_agent_event(msg)
         self.query_one(ModelPane).on_agent_event(msg)
         self.query_one(MemoryPane).on_agent_event(msg)
+
+    # ── Permission gate (Phase 1a.5) ─────────────────────────────────────────
+
+    def _install_confirmer(self) -> None:
+        """Destructive tool calls ask the user here. Called on the UI thread
+        (Mei/security/permission.py is import-light, so that is safe)."""
+        self._ui_thread_id = threading.get_ident()
+        from ..security.permission import BlockingConfirmer, set_confirmer
+        self._confirmer = BlockingConfirmer(
+            show=self._post_action_confirm,
+            close=lambda request: self.post_message(ConfirmActionClose(request.request_id)),
+            is_cancelled=lambda: get_cancellation_token().is_cancelled,
+        )
+        set_confirmer(self._confirmer)
+
+    def _post_action_confirm(self, request, decide) -> bool:
+        """BlockingConfirmer's show(): called on the worker thread."""
+        if threading.get_ident() == self._ui_thread_id:
+            return False   # waiting on the UI thread would freeze the UI until the timeout
+        # post_message is thread-safe and never blocks (call_from_thread would
+        # wait with no timeout); False means the app is closing.
+        return self.post_message(ConfirmActionRequest(request, decide))
+
+    def on_confirm_action_request(self, msg: ConfirmActionRequest) -> None:
+        from ..security.permission import APPROVED, DENIED
+        request, decide = msg.request, msg.decide
+        screen = ActionConfirmScreen(request)
+        self._action_confirms[request.request_id] = screen
+
+        def _after(allowed) -> None:
+            self._action_confirms.pop(request.request_id, None)
+            decide(APPROVED if allowed is True else DENIED)
+
+        self.push_screen(screen, _after)
+
+    def on_confirm_action_close(self, msg: ConfirmActionClose) -> None:
+        screen = self._action_confirms.pop(msg.request_id, None)
+        if screen is None:
+            return
+        if self.screen is screen:
+            screen.dismiss(None)   # the late "deny" is ignored: the worker already decided
+        else:
+            # Screen.dismiss pops the TOP screen, which is another one now
+            # (e.g. /done's dialog); close this one when it is shown again.
+            screen.expired = True
 
     def on_agent_print(self, msg: AgentPrint) -> None:
         try:

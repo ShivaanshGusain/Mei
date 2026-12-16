@@ -18,6 +18,7 @@ from .cancellation import get_cancellation_token
 from .state import get_state_machine, AgentState
 
 from ..memory.graph import find_matching_goal, get_procedure
+from ..security.permission import USER_DECISION_CODES, strip_model_consent
 
 _pipeline_active: bool = False
 _processed_count: int = 0
@@ -64,6 +65,9 @@ def _actions_to_intent_steps(actions: list) -> List[IntentStep]:
             params = json.loads(a.get("parameters_json", "{}") or "{}")
         except (json.JSONDecodeError, TypeError):
             params = {}
+        # Episodes stored before 1a.5 carry delete_path's model-made confirm=true:
+        # not consent, so not a STEP PARAMETERS hint either.
+        strip_model_consent(a.get("tool_name", ""), params)
         if a.get("tool_name") == LEGACY_CREATE_TOOL and isinstance(params, dict):
             # The stored is_dir was the model's guess (wrong in ~half of folder
             # runs, F5/F6), and create_folder / create_file take no is_dir:
@@ -146,6 +150,9 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                         params = json.loads(action.get("parameters_json", "{}") or "{}")
                     except (json.JSONDecodeError, TypeError):
                         params = {}
+                    # A stored confirm=true (pre-1a.5) is not consent; the
+                    # executor would drop it too, but not before this print.
+                    strip_model_consent(tool_name, params)
 
                     print(f"[Pipeline] Tier1 step {i+1}/{len(actions)}: "
                           f"{tool_name}({params})")
@@ -184,6 +191,16 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                               f"({reason}). Triggering self-heal.")
                         emit(EventType.PLAN_STEP_FAILED, source="Pipeline",
                              action=tool_name, parameters=params, error=reason)
+
+                        if result.error_code in USER_DECISION_CODES:
+                            # 1a.5: the user declined (or could not be asked).
+                            # That is no evidence the stored procedure broke,
+                            # and healing would only ask again or look for
+                            # another way to do it. Stop the command.
+                            emit(EventType.PLAN_FAILED, source="Pipeline",
+                                 reason=result.error, error=result.error)
+                            state.set_state(AgentState.IDLE)
+                            return False
 
                         # A blindly-replayed goal just failed — this MUST count
                         # against its reliability, or a goal that broke (e.g. the

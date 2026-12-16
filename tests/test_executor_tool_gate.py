@@ -102,9 +102,17 @@ def test_only_exact_one_enables(executor_mod, monkeypatch, value):
 
 def test_enabled_tool_runs(executor_mod, monkeypatch):
     monkeypatch.setenv("MEI_ENABLE_SHELL", "1")
+    from Mei.security import permission
     calls = []
-    r = _executor(executor_mod, "run_shell_command", calls).execute_single_action(
-        "run_shell_command", {"command": "echo hi"})
+    ex = _executor(executor_mod, "run_shell_command", calls)
+    # 1a.5: switched on is not enough; each command also needs the user's
+    # approval, and with nobody to ask (no confirmer) it is refused.
+    r = ex.execute_single_action("run_shell_command", {"command": "echo hi"})
+    assert r.success is False and r.error_code == "needs_confirmation"
+    assert [c[0] for c in calls] == ["validate"]
+    calls.clear()
+    monkeypatch.setattr(permission, "_confirmer", lambda request: permission.APPROVED)
+    r = ex.execute_single_action("run_shell_command", {"command": "echo hi"})
     assert r.success is True and r.data["ran"] == "run_shell_command"
     assert [c[0] for c in calls] == ["validate", "impl"]
 

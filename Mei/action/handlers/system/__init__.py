@@ -214,8 +214,8 @@ def register_system_tools(executor) -> None:
         # Simple: return VerifyResult(verified=not Path(path).exists(), ...)
         supports_verification=False,
         cost=4,
-        description="Delete a file or folder (sends to Recycle Bin via send2trash). "
-                    "Requires confirm=true.",
+        description="Delete a file or folder (sends it to the Recycle Bin via send2trash). "
+                    "Mei asks the user to approve each delete.",
     )
 
     executor.register(

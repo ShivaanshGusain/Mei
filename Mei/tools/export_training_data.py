@@ -109,6 +109,8 @@ def export_dataset(
     from Mei.cognition.fs_request import LEGACY_CREATE_TOOL
     # Pure module: the tools _retrieve_tools leaves off menus (1a.2).
     from Mei.security.tool_policy import disabled_tools
+    # Pure module: drops the model-made consent old episodes carry (1a.5).
+    from Mei.security.permission import strip_model_consent
 
     conn = get_kuzu_connection()
     output_file = Path(output_path)
@@ -221,6 +223,8 @@ def export_dataset(
                     params = json.loads(step_row["parameters_json"] or "{}")
                 except json.JSONDecodeError:
                     params = {}
+                # A stored confirm=true must not become a training target.
+                strip_model_consent(tool_name, params)
 
                 # Reconstruct prompt
                 try:

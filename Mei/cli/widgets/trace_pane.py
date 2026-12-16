@@ -4,6 +4,7 @@ Trace pane — live execution log with step status icons.
 Updates on:
   PLAN_STEP_COMPLETED, PLAN_STEP_FAILED, PLAN_COMPLETED, PLAN_FAILED,
   MEMORY_PLAN_FOUND, MEMORY_PLAN_NOT_FOUND, TRANSCRIBE_COMPLETED,
+  CONFIRMATION_NEEDED, CONFIRMATION_RECEIVED,
   LLM_LOADING, LLM_LOADED, ERROR.
 
 Uses rich.markup.escape on ALL user-derived text to prevent markup injection.
@@ -78,6 +79,20 @@ class TracePane(RichLog):
             else:
                 err = escape(str(reason or data.get("error", "unknown")))
                 self.write(f"[red bold]x PLAN FAILED[/red bold]  [red]{err}[/red]")
+
+        elif et == EventType.CONFIRMATION_NEEDED:
+            summary = escape(str(data.get("summary", "")))
+            self.write(f"  [yellow bold]? Asking you:[/yellow bold] {summary}")
+
+        elif et == EventType.CONFIRMATION_RECEIVED:
+            decision = data.get("decision")
+            self.write({
+                "approved":    "  [green]*[/green] Allowed by you (this one action)",
+                "denied":      "  [yellow]x You declined: not done[/yellow]",
+                "timeout":     "  [yellow]x No answer in time: not done[/yellow]",
+                "cancelled":   "  [yellow]x Cancelled before you answered: not done[/yellow]",
+                "unavailable": "  [yellow]x Could not ask you (no confirmation window): not done[/yellow]",
+            }.get(decision, f"  [yellow]x Not allowed ({escape(str(decision))})[/yellow]"))
 
         elif et == EventType.LLM_LOADING:
             src = escape(str(event.source))

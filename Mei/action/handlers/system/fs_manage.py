@@ -38,23 +38,21 @@ def _rename_no_replace(src: str, dst: str) -> None:
     os.rename(src, dst)
 
 
+# 1a.5: no "confirm" parameter. The model's own consent was never consent;
+# the executor's permission gate asks the user before every delete.
 DELETE_PATH_SCHEMA = {
     "path": {"type": "str", "required": True},
-    "confirm": {"type": "bool", "required": False, "default": False,
-                "description": "Must be true to delete"},
 }
 
 def delete_path_validate(params):
     path = params.get("path")
     if not path:
         return (False, "Missing 'path' parameter")
-    valid, err, resolved = validate_path_safe(
+    valid, err, _ = validate_path_safe(
         path, must_exist=True, allow_write=True
     )
     if not valid:
         return (False, err)
-    if not params.get("confirm", False):
-        return (False, f"Set confirm=true to delete: {resolved}")
     return (True, None)
 
 def delete_path_execute(params, context):

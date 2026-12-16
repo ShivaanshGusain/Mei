@@ -20,6 +20,7 @@ from .debug.logger import get_execution_logger
 
 from .handlers import register_all_tools #[TODO]
 from ..security.tool_policy import tool_disabled_message, disabled_tools
+from ..security.permission import gate_call, strip_model_consent
 
 
 DEFAULT_STEP_DELAY = 0.1
@@ -193,6 +194,11 @@ class PlanExecutor:
         if disabled:
             return ActionResult(success=False, error=disabled,
                                 error_code="tool_disabled", method_used="policy")
+
+        # Phase 1a.5: a "confirm" written by the model is never consent. Drop it
+        # in place, so it is not validated, run with, or stored for replay
+        # (the planner stores this same dict).
+        strip_model_consent(action, parameters)
         
         PATH_KEYS = ("path", "target_path", "destination", "source", "directory")
         for key in PATH_KEYS:
@@ -233,6 +239,17 @@ class PlanExecutor:
         if context is None:
             context = ExecutionContext.empty()
 
+        # Phase 1a.5: a destructive call runs only after the user allowed this
+        # exact call. Asked after path resolution and validation, so the user
+        # sees the real target and is never asked about an invalid call. With
+        # no confirmer (headless, harness) it is refused and never runs.
+        refusal = gate_call(action, parameters, cwd=context.get_variable("cwd"),
+                            notify=_emit_permission_event)
+        if refusal is not None:
+            print(f"[PermissionGate] {action}: {refusal.error_code}")
+            return ActionResult(success=False, error=refusal.error, error_code=refusal.error_code,
+                                data=refusal.data, method_used="permission_gate")
+
         try:
             # return handler.execute(parameters,context)
             result = tool.impl(parameters,context)
@@ -254,6 +271,9 @@ class PlanExecutor:
     def is_executing(self)->bool:
         return self._is_executing
     
+def _emit_permission_event(event_name: str, **data) -> None:
+    emit(EventType[event_name], source="PermissionGate", **data)
+
 _executor_instance:Optional[PlanExecutor] = None
 
 

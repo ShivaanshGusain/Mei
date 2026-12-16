@@ -47,7 +47,7 @@ TOOL_REGISTRY = {
     "create_file":              "Create a new file at a given path, optionally with text content. PREFER over launching a text editor.",
     "write_to_file":            "Write or append content to a file",
     "edit_file_by_lines":       "Replace a range of lines in a file",
-    "delete_path":              "Send a file or folder to Recycle Bin, confirm must be true",
+    "delete_path":              "Delete a file or folder by sending it to the Recycle Bin",
     "rename_or_move":           "Rename or move a file or folder",
     "download_file":            "Download a file from a URL to a local path",
     "change_directory":         "Change the working directory for subsequent shell commands",
@@ -194,8 +194,8 @@ TOOL_DETAIL = {
         '  Replace a range of lines in a file. Use read_file first to see line numbers.'
     ),
     "delete_path": (
-        'delete_path(path: str, confirm: bool)\n'
-        '  Send a file or folder to Recycle Bin. confirm must be true.'
+        'delete_path(path: str)\n'
+        '  Send a file or folder to the Recycle Bin.'
     ),
     "rename_or_move": (
         'rename_or_move(source: str, destination: str)\n'

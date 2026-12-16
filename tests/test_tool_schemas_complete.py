@@ -31,7 +31,7 @@ TYPES = {"str": str, "int": int, "float": (int, float), "bool": bool, "List[str]
 DETAIL_TYPES = {"str": "str", "int": "int", "float": "float", "bool": "bool", "list[str]": "List[str]"}
 WINDOW_TOOLS = ["focus_window", "minimize_window", "maximize_window", "restore_window", "close_window"]
 # Prompt/schema disagreements owned by a later stage; every other one fails.
-LEFT_TO_LATER = {("delete_path", "confirm"): "1a.5 removes the model-produced confirm from both"}
+LEFT_TO_LATER = {}  # (tool, param) -> owning stage; 1a.5 removed delete_path's confirm
 
 _SAFE_BUILTINS = {"list": list, "dict": dict, "tuple": tuple, "sorted": sorted}
 

@@ -206,9 +206,11 @@ language model. It is experimental software:
   permissions.
 - Don't point it at commands or directories you wouldn't want an
   occasionally-wrong automated process touching.
-- There is currently no interactive confirmation step before executing
-  file-deletion or shell commands beyond the static allowlist — treat it
-  accordingly.
+- In the TUI, deletes, overwriting a non-empty file, `terminate_app` and shell
+  commands each need a one-time approval in a dialog (Deny is the default; no
+  answer in 60 s means Deny). Headless mode refuses them. Shell tools are off
+  unless `MEI_ENABLE_SHELL=1` is set. Keyboard, mouse and browser input are not
+  gated yet — treat it accordingly.
 
 ## Acknowledgments
 
