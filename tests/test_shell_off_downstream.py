@@ -199,7 +199,8 @@ def _export(monkeypatch, tmp_path):
     def row(aid, tool, params, desc, i, domain="system"):
         return {"action_id": aid, "tool_name": tool, "parameters_json": json.dumps(params),
                 "step_description": desc, "step_domain": domain, "step_expected_output": "",
-                "obs_success": True, "step_index": i}
+                "obs_success": True, "step_index": i,
+                "result_data_json": json.dumps({"_evidence": {"level": "verified"}})}  # passes the 1a.6c gate
     chains = {
         "g_shell": [row("a1", "run_shell_command", {"command": "git status"}, "Run git status", 0),
                     row("a2", "list_files", {"path": "C:/x"}, "List the folder x", 1, "file")],

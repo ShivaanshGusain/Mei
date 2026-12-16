@@ -3,6 +3,8 @@
 
   Queries Kùzu for all successful multi-step episodes and exports
   training data in ChatML JSONL format for SFT/QLoRA fine-tuning.
+  Only episodes whose every step was verified are exported (1a.6c); episodes
+  stored before that carry no evidence and need --include-unverified.
 
   Usage:
       py -m Mei.tools.export_training_data
@@ -81,13 +83,30 @@ Respond with JSON ONLY: {{"action": "...", "parameters": {{...}}}}
     return prompt, retrieved_names
 
 
+def _episode_is_verified(rows) -> bool:
+    """Every step's stored evidence (Observation.result_data_json "_evidence",
+    written since 1a.6c) says "verified". A step without it (older episodes,
+    TUI-taught steps) or with unreadable data is not verified."""
+    for r in rows:
+        try:
+            data = json.loads(r.get("result_data_json") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return False
+        ev = data.get("_evidence") if isinstance(data, dict) else None
+        if not isinstance(ev, dict) or ev.get("level") != "verified":
+            return False
+    return bool(rows)
+
+
 def export_dataset(
     min_steps: int = 2,
     output_path: str = "data/training/planner_dataset.jsonl",
     only_successful: bool = True,
+    only_verified: bool = True,
 ) -> None:
     """
     Main export function. Queries Kùzu and writes JSONL training data.
+    only_verified (1a.6c): skip a goal unless every exported step was verified.
 
     Each line in the output file is one training example:
     {
@@ -141,6 +160,7 @@ def export_dataset(
     skipped_goals = 0
     skipped_retired = 0
     skipped_disabled = 0
+    skipped_unverified = 0
     switched_off = disabled_tools()
 
     with open(output_file, "w", encoding="utf-8") as f:
@@ -160,6 +180,7 @@ def export_dataset(
                     a.step_domain AS step_domain,
                     a.step_expected_output AS step_expected_output,
                     o.success AS obs_success,
+                    o.result_data_json AS result_data_json,
                     length(p) AS step_index
             ORDER BY step_index
             """
@@ -210,6 +231,12 @@ def export_dataset(
                 if not all_ok:
                     skipped_goals += 1
                     continue
+
+            # 1a.6c: Observation.success is always True for stored steps, so
+            # this is the only filter on what was really confirmed.
+            if only_verified and not _episode_is_verified(steps):
+                skipped_unverified += 1
+                continue
 
             # Generate one training example per step
             completed_so_far = []
@@ -270,6 +297,7 @@ def export_dataset(
     print(f"  Goals skipped (insufficient/failed): {skipped_goals}")
     print(f"  Goals skipped (retired tool): {skipped_retired}")
     print(f"  Goals skipped (tool switched off, MEI_ENABLE_SHELL): {skipped_disabled}")
+    print(f"  Goals skipped (not every step verified; --include-unverified keeps them): {skipped_unverified}")
     print(f"  Domain breakdown:")
     for domain, count in sorted(domain_counts.items()):
         print(f"    {domain:12s}: {count} examples")
@@ -299,12 +327,17 @@ def main():
         "--include-failed", action="store_true",
         help="Include episodes with failed steps (not recommended for SFT)"
     )
+    parser.add_argument(
+        "--include-unverified", action="store_true",
+        help="Include episodes with an unconfirmed step (and every episode stored before 1a.6c)"
+    )
     args = parser.parse_args()
 
     export_dataset(
         min_steps=args.min_steps,
         output_path=args.output,
         only_successful=not args.include_failed,
+        only_verified=not args.include_unverified,
     )
 
 

@@ -240,7 +240,8 @@ def test_exporter_skips_goals_that_use_the_retired_tool(monkeypatch, tmp_path, c
     def row(aid, tool, params, desc, i):
         return {"action_id": aid, "tool_name": tool, "parameters_json": json.dumps(params),
                 "step_description": desc, "step_domain": "file", "step_expected_output": "",
-                "obs_success": True, "step_index": i}
+                "obs_success": True, "step_index": i,
+                "result_data_json": json.dumps({"_evidence": {"level": "verified"}})}  # passes the 1a.6c gate
     chains = {
         "g_old": [row("a1", LEGACY, {"path": "C:/x", "is_dir": False}, "Create a new folder named x", 0),
                   row("a2", "list_files", {"path": "C:/x"}, "List the folder x", 1)],

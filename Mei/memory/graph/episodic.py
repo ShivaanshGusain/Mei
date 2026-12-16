@@ -130,7 +130,14 @@ def write_episode(
             
             obs_success = bool(step.get('success', False))
             obs_error = step.get('error', '')
-            obs_data_json = json.dumps(step.get('data', {}))
+            # 1a.6c: the step's evidence (evaluator.step_evidence) is kept with
+            # its result, so the exporter can admit only confirmed episodes.
+            # default=str: an unsanitized Tier-1 result can't abort the write
+            # halfway (after the Goal was created).
+            obs_data = dict(step['data']) if isinstance(step.get('data'), dict) else {}
+            if isinstance(step.get('evidence'), dict):
+                obs_data['_evidence'] = step['evidence']
+            obs_data_json = json.dumps(obs_data, default=str)
             
             obs_query = """
             MERGE (o:Observation {id: $obs_id})

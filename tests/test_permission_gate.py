@@ -578,7 +578,8 @@ def test_exporter_drops_stored_confirm(monkeypatch, tmp_path):
     def row(aid, name, params, desc, i):
         return {"action_id": aid, "tool_name": name, "parameters_json": json.dumps(params),
                 "step_description": desc, "step_domain": "file", "step_expected_output": "",
-                "obs_success": True, "step_index": i}
+                "obs_success": True, "step_index": i,
+                "result_data_json": json.dumps({"_evidence": {"level": "verified"}})}  # passes the 1a.6c gate
     chain = [row("a1", "delete_path", {"path": "C:/x/old.log", "confirm": True}, "Delete old.log", 0),
              row("a2", "list_files", {"path": "C:/x"}, "List the folder x", 1)]
 
