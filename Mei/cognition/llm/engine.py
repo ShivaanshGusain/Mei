@@ -121,6 +121,24 @@ def _llama_context_kwargs(opts: Dict[str, Any]) -> Dict[str, Any]:
     return kw
 
 
+def _effective_n_ctx(model, requested: int) -> int:
+    """The context size llama.cpp actually created (Llama.n_ctx()). It can be
+    larger than the request: llama.cpp 0.3.4 pads n_ctx to a multiple of 32,
+    or of 256 with flash attention, and sizes the KV cache and the overflow
+    check by the padded value. Falls back to the request when the model can't
+    tell (test fakes)."""
+    try:
+        n = model.n_ctx()
+    except Exception:
+        return requested
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else requested
+
+
+# chat()'s last_chat_error when the model did not load; chat_json does not
+# retry it (same text as chat_tool_call's last_tool_call_error).
+_LOAD_FAILED = "model failed to load"
+
+
 class LLMEngine:
     
     def __init__(self, model_path: str, name: str = 'default', config=None, **kwargs):
@@ -136,6 +154,8 @@ class LLMEngine:
         # and why the last call returned None (if it did).
         self.last_tool_call_mode: Optional[str] = None
         self.last_tool_call_error: Optional[str] = None
+        # Set by chat: why the last call returned "" (None if it did not fail).
+        self.last_chat_error: Optional[str] = None
 
         self._context_length = self.config.llm.context_length
         self._max_tokens = self.config.llm.max_tokens
@@ -194,7 +214,15 @@ class LLMEngine:
                 self._model = Llama(**self._llama_kwargs(ctx_opts))
 
                 self._model_loaded = True
-                print(f"Model [{self._name}] Loaded Successfully")
+                # Report the n_ctx llama.cpp really uses (it pads the request),
+                # and the request too when the two differ.
+                requested = ctx_opts["n_ctx"]
+                ctx_opts = dict(ctx_opts, n_ctx=_effective_n_ctx(self._model, requested))
+                note = ""
+                if ctx_opts["n_ctx"] != requested:
+                    ctx_opts["requested_n_ctx"] = requested
+                    note = f" (n_ctx {ctx_opts['n_ctx']}: llama.cpp padded the requested {requested})"
+                print(f"Model [{self._name}] Loaded Successfully{note}")
                 emit(EventType.LLM_LOADED, source=f"LLMEngine_{self._name}",
                      n_gpu_layers=self._gpu_layers, **ctx_opts)
                 return True
@@ -229,7 +257,9 @@ class LLMEngine:
         
     def chat(self, messages: List[Dict[str, str]], system_prompt: str = None, max_tokens: int = None, temperature: float = None,
              stop_at_json_end: bool = False)-> str:
+        self.last_chat_error = None
         if not self._load_model():
+            self.last_chat_error = _LOAD_FAILED
             return ""
         
         full_messages = []
@@ -254,6 +284,7 @@ class LLMEngine:
 
             return output["choices"][0]['message']['content'].strip()
         except Exception as e:
+            self.last_chat_error = f"{type(e).__name__}: {e}"
             emit(EventType.ERROR, source=f"LLMEngine_{self._name}", error=str(e), operation="chat")
             print(f"[{self._name}] chat() failed: {e}")
             return ""
@@ -300,9 +331,21 @@ class LLMEngine:
             temperature=temperature,
             logits_processor=LogitsProcessorList([stop_after_json]),
         )
-        text = output["choices"][0]["message"]["content"]
+        choice = output["choices"][0]
+        text = choice["message"]["content"]
         if state["done"]:
             print(f"[{self._name}] JSON complete after {first_json_value_end(text)} chars; stopped generation early")
+        elif choice.get("finish_reason") == "length" and first_json_value_end(text) is None:
+            # llama-cpp-python silently lowers max_tokens to what n_ctx leaves
+            # after the prompt (llama.py _create_completion), so this is either
+            # limit. Nothing else reports the cut: chat_json may even salvage
+            # the first complete object inside it (a cut decomposition array
+            # becomes a one-step plan), so it goes into the event stream
+            # (events.jsonl, the TUI trace) as well as runner.log.
+            msg = f"reply hit the token limit after {len(text)} chars before its JSON closed"
+            print(f"[{self._name}] {msg}")
+            emit(EventType.ERROR, source=f"LLMEngine_{self._name}", error=msg,
+                 operation="chat", reason="length")
         return text.strip()
 
     def chat_json(self, messages: List[Dict[str, str]], system_prompt: str = None, max_retries: int = 2)->Optional[Union[Dict, List]]:
@@ -314,6 +357,15 @@ class LLMEngine:
             response = self.chat(messages, json_system, temperature=self._temperature, stop_at_json_end=True)
 
             if not response:
+                # A retry would fail the same way, so stop instead of repeating
+                # the identical error: the same prompt cannot fit the context
+                # window, and a model that failed to load (a bad MEI_INTENT_*
+                # value, or a Llama() failure that would reload the weights each
+                # time) fails again. getattr: tests build engines with
+                # object.__new__ and patch chat.
+                err = getattr(self, "last_chat_error", None) or ""
+                if err == _LOAD_FAILED or "exceed context window" in err:
+                    break
                 continue
         
             try:

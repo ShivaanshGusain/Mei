@@ -142,6 +142,52 @@ def test_env_arm_reaches_llama_and_event(fake_load, monkeypatch):
     assert (ev["type_k"], ev["type_v"], ev["flash_attn"], ev["n_ubatch"]) == ("q8_0", "q8_0", True, 256)
 
 
+def test_k_only_arm_reaches_llama_unswapped(fake_load, monkeypatch):
+    """The no-FA arms quantize K only. Swapping K and V on the way to Llama()
+    would pass validation but hand llama.cpp a quantized V without flash
+    attention (or, with it, silently quantize the wrong cache)."""
+    events, _ = fake_load
+    monkeypatch.setenv("MEI_INTENT_KV_TYPE", "q8_0,f16")
+    assert engine.LLMEngine("phi.gguf", name="intent")._load_model()
+    kw = FakeLlama.calls[0]
+    assert (kw["type_k"], kw["type_v"], kw["flash_attn"]) == (8, 1, False)
+    ev = loaded_event(events)
+    assert (ev["type_k"], ev["type_v"], ev["flash_attn"]) == ("q8_0", "f16", False)
+
+
+class PaddingLlama(FakeLlama):
+    """Pads n_ctx as llama.cpp 0.3.4 does: to a multiple of 256 with flash
+    attention, else of 32 (measured: 1600 -> 1792 with FA, 1500 -> 1504)."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        pad = 256 if kw.get("flash_attn") else 32
+        self._n_ctx = -(-kw["n_ctx"] // pad) * pad
+
+    def n_ctx(self):
+        return self._n_ctx
+
+
+@pytest.mark.parametrize("env, effective, requested", [
+    ({"MEI_INTENT_CTX": "1600", "MEI_INTENT_FLASH_ATTN": "1"}, 1792, 1600),
+    ({"MEI_INTENT_CTX": "1500"}, 1504, 1500),
+    ({"MEI_INTENT_CTX": "1792", "MEI_INTENT_FLASH_ATTN": "1"}, 1792, None),
+])
+def test_loaded_event_reports_the_n_ctx_llama_cpp_uses(fake_load, monkeypatch, capsys, env, effective, requested):
+    """The KV cache and the overflow check use the padded n_ctx, so the run's
+    LLM_LOADED event must carry that one (and the request when it differs)."""
+    events, _ = fake_load
+    monkeypatch.setattr(engine, "Llama", PaddingLlama)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert engine.LLMEngine("phi.gguf", name="intent")._load_model()
+    assert FakeLlama.calls[0]["n_ctx"] == int(env["MEI_INTENT_CTX"])
+    ev = loaded_event(events)
+    assert ev["n_ctx"] == effective and ev.get("requested_n_ctx") == requested
+    out = capsys.readouterr().out
+    assert ("padded the requested" in out) == (requested is not None)
+
+
 def test_planner_untouched_by_intent_overrides(fake_load, monkeypatch):
     monkeypatch.setenv("MEI_INTENT_CTX", "1536")
     monkeypatch.setenv("MEI_INTENT_KV_TYPE", "q8_0")
