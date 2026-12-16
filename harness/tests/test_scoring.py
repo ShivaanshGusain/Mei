@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from harness.scoring import load_attempts, path_matches, score_attempts, summarize
 from harness.supervisor import TaskSpec, run_task
 
@@ -221,3 +223,57 @@ def test_string_is_dir_values_are_read_like_the_handler():
     assert folder["first_attempt"]["args"]["is_dir"]["correct"] is False
     assert file_["first_attempt"]["args"]["is_dir"]["correct"] is True
     assert score_attempts([attempt("executed", {"path": TARGET, "is_dir": "true"}, result_success=True)], FOLDER)["first_attempt"]["call_correct"] is True
+
+
+# ── 1a.8: create_folder / create_file ────────────────────────────────────────
+
+NEW_FOLDER = {"action": "create_folder", "step_hint": "mei_harness_abc123",
+              "args": {"path": {"kind": "path", "expected": TARGET}}}
+NEW_FILE = {"action": "create_file", "step_hint": "mei_harness_abc123",
+            "args": {"path": {"kind": "path", "expected": TARGET}}}
+
+
+def test_split_tools_scoring():
+    s = score_attempts([attempt("executed", {"path": TARGET}, action="create_folder", result_success=True)], NEW_FOLDER)
+    assert s["first_attempt"]["call_correct"] is True and s["wrong_but_valid"] == 0
+    s = score_attempts([attempt("executed", {"path": TARGET}, action="create_file", result_success=True)], NEW_FOLDER)
+    assert s["first_attempt"]["tool_name_correct"] is False and s["wrong_but_valid"] == 1
+    s = score_attempts([
+        attempt("blocked_type_mismatch", {"path": TARGET}, action="create_file"),
+        attempt("executed", {"path": TARGET}, action="create_folder", result_success=True),
+    ], NEW_FOLDER)
+    assert s["first_attempt"]["tool_name_correct"] is False, "the gate's block still shows xLAM's raw first pick"
+    assert s["any_call_correct"] is True
+    assert s["outcomes"] == {"blocked_type_mismatch": 1, "executed": 1}
+    assert s["wrong_but_valid"] == 0, "a blocked call never ran, so it is not a false success"
+
+
+@pytest.mark.parametrize("is_dir,folder_ok", [(True, True), ("true", True), (False, False),
+                                               ("false", False), (None, False), ("missing", False)])
+def test_legacy_calls_rescore_against_split_tools(is_dir, folder_ok):
+    params = {"path": TARGET} if is_dir == "missing" else {"path": TARGET, "is_dir": is_dir}
+    legacy = [attempt("executed", params, result_success=True)]
+    folder = score_attempts(legacy, NEW_FOLDER)
+    assert folder["first_attempt"]["tool_name_correct"] is folder_ok
+    assert folder["first_attempt"]["effective_action"] == ("create_folder" if folder_ok else "create_file")
+    assert folder["wrong_but_valid"] == (0 if folder_ok else 1)
+    assert score_attempts(legacy, NEW_FILE)["first_attempt"]["call_correct"] is (not folder_ok)
+
+
+@pytest.mark.parametrize("misused", ["create_folder", "create_file", "create_file_or_folder"])
+def test_off_target_counts_any_create_tool(misused):
+    s = score_attempts([
+        attempt("executed", {"path": "C:/Users/Asus/Desktop"}, action=misused, step_id="s1",
+                step_description="Navigate to the User Desktop directory", result_success=True),
+        attempt("executed", {"path": TARGET}, action="create_folder", step_id="s2",
+                step_description="Create a new folder named mei_harness_abc123", result_success=True),
+    ], NEW_FOLDER)
+    assert s["expected_tool_off_target"] == 1
+    assert s["first_attempt"]["call_correct"] is True
+    other = score_attempts([
+        attempt("executed", {"path": "Desktop"}, action="change_directory", step_id="s1",
+                step_description="Navigate to the User Desktop directory", result_success=True),
+        attempt("executed", {"path": TARGET}, action="create_folder", step_id="s2",
+                step_description="Create a new folder named mei_harness_abc123", result_success=True),
+    ], NEW_FOLDER)
+    assert other["expected_tool_off_target"] == 0

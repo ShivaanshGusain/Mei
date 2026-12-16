@@ -17,7 +17,7 @@ Tools without examples are scored exactly as before (description only).
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Union
 
 
 def _cos(a: Sequence[float], b: Sequence[float]) -> float:
@@ -53,3 +53,23 @@ def rank_tools(scores: Dict[str, float], anchor: Optional[str], top_k: int) -> L
         else:
             ranked = [anchor] + ranked[:top_k - 1]
     return ranked
+
+
+def resolve_anchor(anchor: Union[None, str, Sequence[str]], preferred: Optional[str] = None,
+                   scores: Optional[Dict[str, float]] = None) -> Optional[str]:
+    """The one tool to force first on a domain's menu.
+
+    A domain anchor is usually one tool name, returned unchanged. It can also be
+    a group (the file domain's create_folder / create_file): then the tool the
+    step's own words ask for goes first, else the member that scores best for
+    this step (ties keep the group's order), else the first member.
+    """
+    if not isinstance(anchor, (tuple, list)):
+        return anchor
+    if not anchor:
+        return None
+    if preferred in anchor:
+        return preferred
+    if scores:
+        return max(anchor, key=lambda n: scores.get(n, float("-inf")))
+    return anchor[0]

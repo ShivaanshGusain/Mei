@@ -14,6 +14,9 @@ Groups:
   control    — steps that must keep their own tool on the menu; also flags
                change_directory / open_folder pushing into menus where they
                don't belong
+  create first (CREATE_FIRST) — which create tool (create_folder /
+               create_file, 1a.8) is anchored first on the menu; two cases have
+               no type word, so the embeddings decide
 
 A case passes if any tool in `want` is on the 5-tool menu. Each case also
 shows its similarity to the closest TOOL_EXAMPLES phrasing; a held-out case
@@ -48,8 +51,8 @@ CASES = [
     ("held_out", "I want to look at my Desktop folder", "file", ["open_folder"]),
     ("held_out", "Pull up my Documents folder", "file", ["open_folder"]),
     # ── controls: each must keep its own tool ──
-    ("control", "Create a new folder named mei_harness_abc on the Desktop", "file", ["create_file_or_folder"]),
-    ("control", "Create a new file named notes.txt on the Desktop", "file", ["create_file_or_folder"]),
+    ("control", "Create a new folder named mei_harness_abc on the Desktop", "file", ["create_folder"]),
+    ("control", "Create a new file named notes.txt on the Desktop", "file", ["create_file"]),
     ("control", "List the files in the Documents folder", "file", ["list_files"]),
     ("control", "Delete the folder old_logs on the Desktop", "file", ["delete_path"]),
     ("control", "Rename the folder drafts to final", "file", ["rename_or_move"]),
@@ -60,6 +63,18 @@ CASES = [
     ("control", "Open youtube.com", "web", ["web_navigate"]),
     ("control", "Run npm install in the project folder", "system", ["run_shell_command"]),
     ("control", "Get the current working directory", "system", ["get_cwd"]),
+]
+
+# Membership alone can't show which create tool is anchored first (1a.8).
+# Keep the held-out wordings out of any TOOL_EXAMPLES.
+CREATE_FIRST = [
+    ("control", "Create a new folder named mei_harness_abc on the Desktop", "file", "create_folder"),
+    ("control", "Create a new file named notes.txt on the Desktop", "file", "create_file"),
+    ("held_out", "Make a directory called build under C:/Projects", "file", "create_folder"),
+    ("held_out", "Create an empty text file called todo on the Desktop", "file", "create_file"),
+    # No type word: the embedding fallback decides.
+    ("held_out", "Create notes.txt on the Desktop with the text hello", "file", "create_file"),
+    ("held_out", "Create a place to keep the 2026 invoices in Documents", "file", "create_folder"),
 ]
 
 
@@ -112,6 +127,19 @@ def main() -> None:
     intrusions = [r for r in report if r["group"] == "control" and r["nav_intrusion"]]
     print(f"controls where a navigation tool newly appeared: {len(intrusions)} "
           f"(on the menu is not the same as chosen; check these in the harness)")
+
+    print()
+    create_rows = []
+    for group, text, domain, want in CREATE_FIRST:
+        menu = pb._retrieve_tools(text, domain, top_k=5)
+        create_rows.append({"group": "create_first", "case_group": group, "step": text,
+                            "domain": domain, "want_first": want, "menu": menu,
+                            "first_ok": bool(menu) and menu[0] == want})
+    for r in create_rows:
+        print(f"{r['case_group']:<10} {'ok' if r['first_ok'] else 'MISS':<6} {r['step']}")
+        print(f"{'':<17}menu: {r['menu']}  (want first: {r['want_first']})")
+    print(f"create tool first: {sum(r['first_ok'] for r in create_rows)}/{len(create_rows)}")
+    report.extend(create_rows)
 
     out = Path(__file__).resolve().parent.parent / "harness_runs"
     out.mkdir(exist_ok=True)

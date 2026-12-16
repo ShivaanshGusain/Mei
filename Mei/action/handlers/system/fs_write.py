@@ -44,7 +44,7 @@ def _atomic_write(path: Path, content: str, newline: str = None) -> None:
             pass
         raise
 
-# create_file_or_folder
+# create_folder / create_file (1a.8), and the hidden legacy create_file_or_folder
 
 CREATE_SCHEMA = {
     "path": {"type": "str", "required": True},
@@ -138,6 +138,39 @@ def create_execute(params, context):
             return ActionResult(
                 success=False, error=str(e), method_used="filesystem"
             )
+
+# 1a.8: one tool per type, so the planner picks a tool name instead of guessing
+# is_dir. Both reuse create_execute's truthful checks with is_dir fixed.
+
+CREATE_FOLDER_SCHEMA = {
+    "path": {"type": "str", "required": True},
+}
+
+CREATE_FILE_SCHEMA = {
+    "path": {"type": "str", "required": True},
+    "content": {"type": "str", "required": False, "default": ""}
+}
+
+def create_folder_validate(params):
+      # The per_tool grammar can't emit is_dir or content here; name_only/off
+      # can. A contradicting argument is refused with a hint, not ignored.
+      if params.get("content"):
+            return (False, "create_folder makes an empty folder and takes no 'content'. "
+                           "To create a file, use create_file.")
+      if params.get("is_dir") is not None and not _as_bool(params["is_dir"]):
+            return (False, "create_folder always makes a folder; to create a file, use create_file.")
+      return create_validate(params)
+
+def create_file_validate(params):
+      if params.get("is_dir") is not None and _as_bool(params["is_dir"]):
+            return (False, "create_file makes a file; to create a folder, use create_folder.")
+      return create_validate(params)
+
+def create_folder_execute(params, context):
+      return create_execute({**params, "is_dir": True}, context)
+
+def create_file_execute(params, context):
+      return create_execute({**params, "is_dir": False}, context)
 
 # write_to_file
 

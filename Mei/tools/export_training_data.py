@@ -73,7 +73,7 @@ AVAILABLE ACTIONS:
 
 CRITICAL RULES:
 1. If BROWSER CDP ACTIVE is True, use web_* tools for browser interactions, not type_text/click.
-2. For creating files, use create_file_or_folder with a full absolute path. Do NOT open a text editor.
+2. To create a folder or directory, use create_folder. To create a file, use create_file. Use a full absolute path. Do NOT open a text editor.
 
 Select the EXACT single tool call to achieve this step only.
 Respond with JSON ONLY: {{"action": "...", "parameters": {{...}}}}
@@ -105,6 +105,8 @@ def export_dataset(
     }
     """
     from Mei.memory.graph.connection import get_kuzu_connection
+    # Not TOOL_REGISTRY: prompt_builder's imports are heavy (embedder).
+    from Mei.cognition.fs_request import LEGACY_CREATE_TOOL
 
     conn = get_kuzu_connection()
     output_file = Path(output_path)
@@ -133,6 +135,7 @@ def export_dataset(
     total_examples = 0
     domain_counts = defaultdict(int)
     skipped_goals = 0
+    skipped_retired = 0
 
     with open(output_file, "w", encoding="utf-8") as f:
         for goal_row in goals:
@@ -177,6 +180,13 @@ def export_dataset(
 
             if len(steps) < min_steps:
                 skipped_goals += 1
+                continue
+
+            # A retired tool (create_file_or_folder, split by 1a.8) would be a
+            # training target missing from the rebuilt menu, and its stored
+            # is_dir was a ~50/50 guess. Skip the whole goal.
+            if any(r.get("tool_name") == LEGACY_CREATE_TOOL for r in steps):
+                skipped_retired += 1
                 continue
 
             # Check all observations succeeded (if only_successful=True)
@@ -244,6 +254,7 @@ def export_dataset(
     print(f"  Output: {output_file.resolve()}")
     print(f"  Total training examples: {total_examples}")
     print(f"  Goals skipped (insufficient/failed): {skipped_goals}")
+    print(f"  Goals skipped (retired tool): {skipped_retired}")
     print(f"  Domain breakdown:")
     for domain, count in sorted(domain_counts.items()):
         print(f"    {domain:12s}: {count} examples")

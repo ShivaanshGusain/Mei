@@ -5,7 +5,8 @@ import numpy as np
 from ...core.task import IntentStep
 from ...action.context import ExecutionContext
 from ..llm.tool_schema import NO_TOOL_ACTION, grammar_mode
-from ..tool_ranking import rank_tools, score_tools
+from ..tool_ranking import rank_tools, score_tools, resolve_anchor
+from ..fs_request import requested_fs_type, requested_fs_type_in_text, CREATE_TOOL_FOR_TYPE, FOLDER
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TOOL_REGISTRY  — one-line descriptions, used for embedding & similarity search
@@ -39,7 +40,10 @@ TOOL_REGISTRY = {
     "list_files":               "List files and folders in a directory",
     "read_file":                "Read file contents by line range with line numbers",
     "search_files":             "Search for text or regex in LOCAL DISK files under a directory. NOT for websites — use web_search for that.",
-    "create_file_or_folder":    "Use when creating a file OR a folder/directory at a given path. PREFER over launching a text editor. Set is_dir=true for a folder/directory.",
+    # 1a.8: no 'folder' in create_file's text and no 'file' in create_folder's;
+    # embeddings ignore negation, so "not a folder" would pull folder steps in.
+    "create_folder":            "Create a new folder or directory at a given path",
+    "create_file":              "Create a new file at a given path, optionally with text content. PREFER over launching a text editor.",
     "write_to_file":            "Write or append content to a file",
     "edit_file_by_lines":       "Replace a range of lines in a file",
     "delete_path":              "Send a file or folder to Recycle Bin, confirm must be true",
@@ -170,11 +174,15 @@ TOOL_DETAIL = {
         'search_files(directory: str, pattern: str, file_glob?: str, is_regex?: bool)\n'
         '  Search for text or regex in LOCAL DISK files under a directory. NOT for websites — use web_search instead.'
     ),
-    "create_file_or_folder": (
-        'create_file_or_folder(path: str, is_dir?: bool, content?: str)\n'
-        '  Use when creating a file OR a folder/directory. PREFER over launching a text editor. '
-        'Use full absolute path. is_dir has NO safe default — if the task says "folder" or '
-        '"directory", you MUST pass is_dir=true; for a file, pass is_dir=false.'
+    "create_folder": (
+        'create_folder(path: str)\n'
+        '  Create a new folder (directory). Use the full absolute path of the new folder. '
+        'For a file, use create_file instead.'
+    ),
+    "create_file": (
+        'create_file(path: str, content?: str)\n'
+        '  Create a new file, optionally with text content. PREFER over launching a text editor. '
+        'Use the full absolute path of the new file. For a folder, use create_folder instead.'
     ),
     "write_to_file": (
         'write_to_file(path: str, content: str, mode?: "write"|"append"|"overwrite")\n'
@@ -250,12 +258,13 @@ TOOL_EXAMPLES = {
 # ─────────────────────────────────────────────────────────────────────────────
 # DOMAIN_ANCHOR  — guaranteed tool per domain regardless of similarity score
 # ─────────────────────────────────────────────────────────────────────────────
+# A tuple is a group: one member is forced first (see tool_ranking.resolve_anchor).
 DOMAIN_ANCHOR = {
     "app":     "launch_app",
     "window":  "focus_window",
     "web":     "web_navigate",
     "input":   "type_text",
-    "file":    "create_file_or_folder",
+    "file":    ("create_folder", "create_file"),
     "system":  "run_shell_command",
     "utility": "wait",
 }
@@ -303,23 +312,31 @@ def _retrieve_tools(step_description: str, domain: str, top_k: int = 5,
     """
     Embed step_description and return the top_k most relevant tool names,
     scoring each tool by its best match over its description and its
-    TOOL_EXAMPLES, with the domain anchor always at position 0.
+    TOOL_EXAMPLES, with the domain anchor always at position 0. For the file
+    domain's create_folder / create_file group, the one the step's own words
+    ask for goes first (Mei/cognition/fs_request.py), else the better-scoring one.
     """
+    group = DOMAIN_ANCHOR.get(domain)
+    preferred = CREATE_TOOL_FOR_TYPE.get(requested_fs_type_in_text(step_description))
+
+    def _fallback() -> list:
+        # Embedding failed: the anchor, plus the rest of its group if it is one.
+        first = resolve_anchor(group, preferred) or "wait"
+        rest = [t for t in group if t != first] if isinstance(group, (tuple, list)) else []
+        return [first] + rest
+
     _embed_tools()
 
     if not _tool_embeddings:
-        # Fallback: return anchor + a few defaults if embedding failed
-        anchor = DOMAIN_ANCHOR.get(domain, "wait")
-        return [anchor]
+        return _fallback()
 
     try:
         scores = retrieval_scores(step_description, use_examples=use_examples)
-        return rank_tools(scores, DOMAIN_ANCHOR.get(domain), top_k)
+        return rank_tools(scores, resolve_anchor(group, preferred, scores), top_k)
 
     except Exception as e:
         print(f"[PromptBuilder] _retrieve_tools failed: {e}")
-        anchor = DOMAIN_ANCHOR.get(domain, "wait")
-        return [anchor]
+        return _fallback()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -381,10 +398,13 @@ def _get_env_state(step: IntentStep, context: ExecutionContext) -> str:
                       step.target or "",
                       json.dumps(step.parameters or {}, default=str),
                   ]).lower()
+                  # A file-shaped example in a folder prompt nudged the model
+                  # towards a file (1a.8).
+                  example = "new_folder" if requested_fs_type(step) == FOLDER else "modulo.py"
                   if "desktop" in step_text:
-                      lines.append(f"EXAMPLE: {desktop}\\modulo.py")
+                      lines.append(f"EXAMPLE: {desktop}\\{example}")
                   else:
-                      lines.append(f"EXAMPLE: {roots[0]}\\modulo.py")
+                      lines.append(f"EXAMPLE: {roots[0]}\\{example}")
                   lines.append("RULE: Always combine a root with the target filename. Never use a root path alone as 'path'.")
           except Exception as e:
               print(f"[EnvState] guardrails inspection failed: {e}")
@@ -472,7 +492,7 @@ def build_step_prompt(step: IntentStep, context: ExecutionContext) -> tuple:
             f"  Use ONLY if none of the actions above can perform this step. Give the reason."
         )
         no_tool_rule = (
-            f"\n4. If none of the AVAILABLE ACTIONS fits this step, respond with action "
+            f"\n3. If none of the AVAILABLE ACTIONS fits this step, respond with action "
             f'"{NO_TOOL_ACTION}" and a short reason. Never pick an unrelated tool just to answer.'
         )
 
@@ -529,8 +549,7 @@ AVAILABLE ACTIONS:
 
 CRITICAL RULES:
 1. If BROWSER CDP ACTIVE is True, use web_* tools for browser interactions, not type_text/click.
-2. For creating files OR folders, use create_file_or_folder with a full absolute path. Do NOT open a text editor.
-3. If the step is asking you to create a FOLDER or DIRECTORY (not a file), you MUST include "is_dir": true in parameters. Omitting is_dir creates an empty FILE instead, which is wrong.{no_tool_rule}
+2. To create a folder or directory, use create_folder. To create a file, use create_file. Use a full absolute path. Do NOT open a text editor.{no_tool_rule}
 
 Select the EXACT single tool call to achieve this step only.
 Respond with JSON ONLY: {{"action": "...", "parameters": {{...}}}}

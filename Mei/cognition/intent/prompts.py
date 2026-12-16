@@ -39,7 +39,7 @@ NLU_DECOMPOSE_PROMPT_TEMPLATE = """
                example: "type hello", "press ctrl+s", "click OK button"
 
   "file"     → file and folder operations
-               tools: list_files, read_file, search_files, create_file_or_folder,
+               tools: list_files, read_file, search_files, create_folder, create_file,
                       write_to_file, edit_file_by_lines, delete_path,
                       rename_or_move, download_file
                CRITICAL: "create a file" = domain "file", NOT "utility"

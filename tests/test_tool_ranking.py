@@ -3,7 +3,7 @@
 Toy 2-D embeddings stand in for the sentence-transformer, so this runs anywhere.
 The real-embedding check is harness/probe_retrieval.py (Windows).
 """
-from Mei.cognition.tool_ranking import rank_tools, score_tools
+from Mei.cognition.tool_ranking import rank_tools, resolve_anchor, score_tools
 
 # Directions: x = "creating things", y = "going to a folder".
 # change_directory's *description* points the wrong way (like "Change the
@@ -46,3 +46,17 @@ def test_anchor_always_first_and_menu_size_kept():
     assert rank_tools(s, anchor="create_file_or_folder", top_k=2) == ["create_file_or_folder", "change_directory"]
     assert rank_tools(s, anchor="click", top_k=2) == ["click", "change_directory"]
     assert len(rank_tools(s, anchor=None, top_k=2)) == 2
+
+
+def test_resolve_anchor_group():
+    # 1a.8: the file domain anchors a group; the requested create tool goes first.
+    group = ("create_folder", "create_file")
+    assert resolve_anchor(group, "create_file") == "create_file"
+    assert resolve_anchor(group, None, {"create_file": 0.9, "create_folder": 0.1}) == "create_file"
+    assert resolve_anchor(group, None, {"create_file": 0.5, "create_folder": 0.5}) == "create_folder"
+    assert resolve_anchor(group, None, {"click": 0.9}) == "create_folder"
+    assert resolve_anchor(group) == "create_folder"
+    assert resolve_anchor(group, "launch_app") == "create_folder"
+    assert resolve_anchor("launch_app", "create_file") == "launch_app"
+    assert resolve_anchor(None) is None
+    assert resolve_anchor(()) is None

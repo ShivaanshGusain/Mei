@@ -10,6 +10,7 @@ from ..action.context import ExecutionContext
 from ..cognition.intent import get_intent_extractor
 from ..cognition.planning.microplanner import get_microplanner
 from ..cognition.planning.evaluator import verify_step
+from ..cognition.fs_request import LEGACY_CREATE_TOOL
 from ..perception.System.windows import WindowManager
 from .config import get_config
 from .task import IntentSequence, StepExecutionStatus, IntentStep
@@ -63,6 +64,11 @@ def _actions_to_intent_steps(actions: list) -> List[IntentStep]:
             params = json.loads(a.get("parameters_json", "{}") or "{}")
         except (json.JSONDecodeError, TypeError):
             params = {}
+        if a.get("tool_name") == LEGACY_CREATE_TOOL and isinstance(params, dict):
+            # The stored is_dir was the model's guess (wrong in ~half of folder
+            # runs, F5/F6), and create_folder / create_file take no is_dir:
+            # don't show it to the planner as a STEP PARAMETERS hint.
+            params.pop("is_dir", None)
 
         steps.append(IntentStep(
             step_id=i + 1,

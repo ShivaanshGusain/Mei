@@ -19,6 +19,9 @@ _TYPE_MAP = {"str": "string", "int": "integer", "float": "number", "bool": "bool
 # Optional parameters whose default silently changes what the tool does.
 # The grammar makes the model state them, so a forgotten key can't fall back
 # to the default (e.g. omitting is_dir created an empty file, not a folder).
+# Since 1a.8 create_file_or_folder is a hidden legacy alias (never on a menu)
+# and create_folder / create_file have no is_dir. The entry keeps the alias's
+# old grammar and keeps this mechanism covered by the schema/grammar tests.
 FORCE_EXPLICIT: Dict[str, tuple] = {
     "create_file_or_folder": ("is_dir",),
 }

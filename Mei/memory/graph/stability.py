@@ -7,7 +7,7 @@ blindly without re-planning.
 
 High stability (≥ 0.75): sequence uses deterministic tools with concrete
     parameters that are unlikely to change between runs.
-    Example: create_file_or_folder(path="C:/Users/Asus/Desktop/test.py")
+    Example: create_file(path="C:/Users/Asus/Desktop/test.py")
 
 Medium stability (0.50 – 0.74): some steps have stable params, others may
     vary. Example: web_navigate to a fixed URL, but web_type with dynamic text.
@@ -28,7 +28,9 @@ from typing import List, Dict, Any
 # ─────────────────────────────────────────────────────────────────────────────
 TOOL_STABILITY: Dict[str, float] = {
     # Filesystem — deterministic, path-based
-    "create_file_or_folder": 0.9,
+    "create_folder":         0.9,
+    "create_file":           0.9,
+    "create_file_or_folder": 0.9,   # legacy alias (1a.8): episodes stored before the split
     "list_files":            0.9,
     "get_cwd":               0.9,
     "get_system_info":       0.9,

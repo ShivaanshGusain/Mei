@@ -18,6 +18,8 @@ from .fs_read import (
 # ── File Write ──
 from .fs_write import (
     create_validate, create_execute, CREATE_SCHEMA,
+    create_folder_validate, create_folder_execute, CREATE_FOLDER_SCHEMA,
+    create_file_validate, create_file_execute, CREATE_FILE_SCHEMA,
     write_validate, write_execute, WRITE_SCHEMA,
     edit_by_lines_validate, edit_by_lines_execute, EDIT_BY_LINES_SCHEMA,
 )
@@ -139,6 +141,31 @@ def register_system_tools(executor) -> None:
     # ═══════════════════════════════════════════════════
 
     executor.register(
+        name="create_folder",
+        impl=create_folder_execute,
+        domain="system",
+        schema=CREATE_FOLDER_SCHEMA,
+        validate_fn=create_folder_validate,
+        supports_verification=False,
+        cost=2,
+        description="Create a new folder (directory)",
+    )
+
+    executor.register(
+        name="create_file",
+        impl=create_file_execute,
+        domain="system",
+        schema=CREATE_FILE_SCHEMA,
+        validate_fn=create_file_validate,
+        supports_verification=False,
+        cost=2,
+        description="Create a new file, optionally with text content",
+    )
+
+    # Hidden legacy alias (split by 1a.8). It is not in prompt_builder's
+    # TOOL_REGISTRY, so retrieval never offers it and microplanner's off-menu
+    # guard blocks it; it stays registered so episodes stored before 1a.8 replay.
+    executor.register(
         name="create_file_or_folder",
         impl=create_execute,
         domain="system",
@@ -146,7 +173,8 @@ def register_system_tools(executor) -> None:
         validate_fn=create_validate,
         supports_verification=False,
         cost=2,
-        description="Create a new file or directory",
+        description="Legacy alias (hidden): file or folder by is_dir. Not offered to the "
+                    "planner; kept so episodes stored before 1a.8 replay.",
     )
 
     executor.register(
@@ -266,4 +294,4 @@ def register_system_tools(executor) -> None:
         description="Get OS, CPU, memory, disk usage info",
     )
 
-    print("[SystemTools] 16 system tools registered")
+    print("[SystemTools] 19 system tools registered (incl. hidden legacy create_file_or_folder)")

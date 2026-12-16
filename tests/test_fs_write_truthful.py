@@ -1,4 +1,5 @@
-"""Tests for a truthful create_file_or_folder (Phase 0.4).
+"""Tests for a truthful create_file_or_folder (Phase 0.4) and its split into
+create_folder / create_file (1a.8).
 
 Loads the real handler file (Mei/action/handlers/system/fs_write.py) with
 stand-ins for its two Windows-heavy imports (ExecutionContext, the guardrail
@@ -132,3 +133,60 @@ def test_hint_names_the_write_mode(fs_write, tmp_path):
 def test_none_content_creates_an_empty_file(fs_write, tmp_path):
     r = create(fs_write, tmp_path / "n.txt", is_dir=False, content=None)
     assert r.success and (tmp_path / "n.txt").read_text(encoding="utf-8") == ""
+
+
+# ── 1a.8: create_folder / create_file ────────────────────────────────────────
+
+def test_create_folder_and_create_file_tools(fs_write, tmp_path):
+    r = fs_write.create_folder_execute({"path": str(tmp_path / "d")}, None)
+    assert r.success and (tmp_path / "d").is_dir() and r.data["already_existed"] is False
+    r = fs_write.create_file_execute({"path": str(tmp_path / "f.txt"), "content": "hi"}, None)
+    assert r.success and (tmp_path / "f.txt").read_text(encoding="utf-8") == "hi"
+    # No is_dir argument needed: a bare create_file makes an empty file.
+    r = fs_write.create_file_execute({"path": str(tmp_path / "e.txt")}, None)
+    assert r.success and (tmp_path / "e.txt").is_file()
+
+
+def test_split_tools_keep_the_truthful_conflict_checks(fs_write, tmp_path):
+    f = tmp_path / "notes"; f.write_text("x", encoding="utf-8")
+    r = fs_write.create_folder_execute({"path": str(f)}, None)
+    assert not r.success and r.error_code == "exists_as_file"
+    assert f.is_file() and f.read_text(encoding="utf-8") == "x", "the existing file must be untouched"
+    r = fs_write.create_file_execute({"path": str(tmp_path)}, None)
+    assert not r.success and r.error_code == "exists_as_folder"
+
+
+def test_split_tools_ignore_a_stray_is_dir_at_execution(fs_write, tmp_path):
+    # Validation refuses a contradicting is_dir; if it ever got through, the
+    # tool name still decides the type.
+    r = fs_write.create_folder_execute({"path": str(tmp_path / "d2"), "is_dir": False}, None)
+    assert r.success and (tmp_path / "d2").is_dir()
+    r = fs_write.create_file_execute({"path": str(tmp_path / "f2"), "is_dir": True}, None)
+    assert r.success and (tmp_path / "f2").is_file()
+
+
+def test_contradicting_arguments_are_rejected_with_a_hint(fs_write, tmp_path):
+    p = str(tmp_path / "x")
+    ok, msg = fs_write.create_folder_validate({"path": p, "is_dir": False})
+    assert ok is False and "create_file" in msg
+    ok, msg = fs_write.create_folder_validate({"path": p, "is_dir": "false"})
+    assert ok is False and "create_file" in msg
+    ok, msg = fs_write.create_folder_validate({"path": p, "content": "x"})
+    assert ok is False and "create_file" in msg and "content" in msg
+    ok, msg = fs_write.create_file_validate({"path": p, "is_dir": "true"})
+    assert ok is False and "create_folder" in msg
+    assert fs_write.create_file_validate({"path": p}) == (True, None)
+    assert fs_write.create_file_validate({"path": p, "is_dir": False}) == (True, None)
+    assert fs_write.create_folder_validate({"path": p}) == (True, None)
+    assert fs_write.create_folder_validate({"path": p, "is_dir": True, "content": ""}) == (True, None)
+    assert fs_write.create_folder_validate({})[0] is False, "a missing path still fails"
+
+
+def test_new_schemas_have_no_is_dir(fs_write):
+    from Mei.cognition.llm.tool_schema import tool_parameters_schema
+    folder = tool_parameters_schema("create_folder", fs_write.CREATE_FOLDER_SCHEMA)
+    assert folder["properties"] == {"path": {"type": "string"}}
+    assert folder["required"] == ["path"] and folder["additionalProperties"] is False
+    file_ = tool_parameters_schema("create_file", fs_write.CREATE_FILE_SCHEMA)
+    assert set(file_["properties"]) == {"path", "content"} and file_["required"] == ["path"]
+    assert "is_dir" not in folder["properties"] and "is_dir" not in file_["properties"]

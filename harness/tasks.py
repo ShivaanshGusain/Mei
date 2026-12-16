@@ -123,16 +123,16 @@ def remove_strays(strays: List[Dict[str, Any]], run_id: str) -> Dict[str, Any]:
     return {"strays_removed": removed, "strays_kept": kept}
 
 
-def _create_call_scorer(target: Path, is_dir: bool) -> Callable[[TaskSpec], Dict[str, Any]]:
+def _create_call_scorer(target: Path, action: str) -> Callable[[TaskSpec], Dict[str, Any]]:
+    # Since 1a.8 the type is the tool name (create_folder / create_file). Runs
+    # recorded before the split still score: scoring.effective_action reads the
+    # legacy create_file_or_folder call's is_dir.
     expected = {
-        "action": "create_file_or_folder",
+        "action": action,
         # The unique name picks out the create step in a multi-step plan.
         "step_hint": target.stem,
         "args": {
             "path": {"kind": "path", "expected": str(target)},
-            # Absent is_dir falls back to the tool default (False): scored on the
-            # effective value, with "present" reported separately.
-            "is_dir": {"kind": "bool", "expected": is_dir, "default": False},
         },
     }
     return lambda spec: score_attempts(load_attempts(spec.events_path), expected)
@@ -218,7 +218,7 @@ def create_desktop_folder(run_dir: Path, timeout_s: float, memory: str = "fresh"
         verifier=verifier,
         teardown=teardown,
         grammar=grammar,
-        scorer=_create_call_scorer(target, is_dir=True),
+        scorer=_create_call_scorer(target, "create_folder"),
         side_effects=side_effects,
     )
 
@@ -227,10 +227,10 @@ def create_desktop_file(run_dir: Path, timeout_s: float, memory: str = "fresh",
                         desktop: Path = DESKTOP, grammar: Optional[str] = None) -> TaskSpec:
     """'Create a file named mei_harness_<id>.txt on the Desktop' -> is it a file, not a directory?
 
-    Companion to create_desktop_folder: regresses the is_dir fix in the other
-    direction. A fix that makes the model always pass is_dir=true (or a tool
-    change that flips the default) would pass the folder task and silently
-    fail this one — run both, never just one.
+    Companion to create_desktop_folder: regresses the folder fix in the other
+    direction. A change that makes the model always pick create_folder (or,
+    for runs before 1a.8, always pass is_dir=true) would pass the folder task
+    and silently fail this one — run both, never just one.
     """
     run_id = f"{NAME_PREFIX}{uuid.uuid4().hex[:8]}"
     file_name = f"{run_id}.txt"
@@ -277,7 +277,7 @@ def create_desktop_file(run_dir: Path, timeout_s: float, memory: str = "fresh",
         verifier=verifier,
         teardown=teardown,
         grammar=grammar,
-        scorer=_create_call_scorer(target, is_dir=False),
+        scorer=_create_call_scorer(target, "create_file"),
         side_effects=side_effects,
     )
 

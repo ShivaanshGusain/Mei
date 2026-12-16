@@ -91,6 +91,10 @@ SCHEMAS = {
     "create_file_or_folder": {"path": {"type": "str", "required": True},
                               "is_dir": {"type": "bool", "required": False},
                               "content": {"type": "str", "required": False}},
+    # 1a.8: same shapes as fs_write.CREATE_FOLDER_SCHEMA / CREATE_FILE_SCHEMA.
+    "create_folder": {"path": {"type": "str", "required": True}},
+    "create_file": {"path": {"type": "str", "required": True},
+                    "content": {"type": "str", "required": False, "default": ""}},
     "focus_window": {"query": {"type": "str", "required": False},
                      "title": {"type": "str", "required": False},
                      "hwnd": {"type": "int", "required": False}},
@@ -130,3 +134,14 @@ def test_extra_keys_and_off_menu_rejected():
 def test_no_tool_branch():
     assert admits(GRAMMAR, call("no_tool", reason="nothing fits"))
     assert not admits(GRAMMAR, call("no_tool"))
+
+
+def test_split_create_tools_grammar():
+    # The model can't send is_dir to the split tools at all.
+    assert admits(GRAMMAR, call("create_folder", path="C:/x"))
+    assert not admits(GRAMMAR, call("create_folder", path="C:/x", is_dir=True))
+    assert not admits(GRAMMAR, call("create_folder", path="C:/x", content="hi"))
+    assert admits(GRAMMAR, call("create_file", path="C:/x.txt"))
+    assert admits(GRAMMAR, call("create_file", path="C:/x.txt", content="hi"))
+    assert not admits(GRAMMAR, call("create_file", path="C:/x.txt", is_dir=False))
+    assert not admits(GRAMMAR, call("create_file"))

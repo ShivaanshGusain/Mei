@@ -62,6 +62,34 @@ def _as_bool(value: Any) -> bool:
     return bool(value)
 
 
+# 1a.8 split create_file_or_folder(path, is_dir) into create_folder / create_file.
+# Runs recorded before the split re-score against the new expected tool by
+# reading the legacy call's is_dir like the handler did.
+LEGACY_CREATE = "create_file_or_folder"
+CREATE_FAMILY = ("create_folder", "create_file", LEGACY_CREATE)
+
+
+def effective_action(call: Dict[str, Any]) -> Any:
+    """The tool a call amounts to: a legacy create call counts as create_folder
+    when is_dir is true, else create_file (missing or null made a file)."""
+    action = call.get("action")
+    if action != LEGACY_CREATE:
+        return action
+    params = call.get("parameters") if isinstance(call.get("parameters"), dict) else {}
+    is_dir = params.get("is_dir")
+    return "create_folder" if is_dir is not None and _as_bool(is_dir) else "create_file"
+
+
+def names_expected_tool(call: Dict[str, Any], expected_action: str) -> bool:
+    return call.get("action") == expected_action or effective_action(call) == expected_action
+
+
+def _same_family(action: Any, expected_action: str) -> bool:
+    """A create tool of either type (or the legacy one) on a non-target step is
+    the same misuse as the expected tool itself."""
+    return action == expected_action or (action in CREATE_FAMILY and expected_action in CREATE_FAMILY)
+
+
 def _arg_result(params: Dict[str, Any], name: str, rule: Dict[str, Any]) -> Dict[str, Any]:
     # An explicit null behaves like a missing key: the handler falls back to
     # the default (e.g. is_dir: null still creates a file).
@@ -79,9 +107,10 @@ def _arg_result(params: Dict[str, Any], name: str, rule: Dict[str, Any]) -> Dict
 def score_call(call: Dict[str, Any], expected: Dict[str, Any]) -> Dict[str, Any]:
     params = call.get("parameters") if isinstance(call.get("parameters"), dict) else {}
     args = {name: _arg_result(params, name, rule) for name, rule in expected["args"].items()}
-    tool_ok = call.get("action") == expected["action"]
+    tool_ok = names_expected_tool(call, expected["action"])
     return {
         "action": call.get("action"),
+        "effective_action": effective_action(call),
         "outcome": call.get("outcome"),
         "tool_name_correct": tool_ok,
         "args": args,
@@ -115,7 +144,7 @@ def target_step_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any
     def step_has(sid, pred) -> bool:
         return any(pred(a) for a in attempts if a.get("step_id") == sid)
 
-    names_tool = lambda a: a.get("action") == expected["action"]
+    names_tool = lambda a: names_expected_tool(a, expected["action"])
     hint = (expected.get("step_hint") or "").lower()
     hinted = [s for s in order
               if hint and step_has(s, lambda a: hint in str(a.get("step_description") or "").lower())]
@@ -194,7 +223,7 @@ def score_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any]) -> 
         # Non-target steps that ran the task's own tool: a setup step misusing
         # it (e.g. a "navigate" step calling create_file_or_folder).
         "expected_tool_off_target": sum(1 for s in steps
-                                        if not s["is_target"] and s["executed_action"] == expected["action"]),
+                                        if not s["is_target"] and _same_family(s["executed_action"], expected["action"])),
         "steps": steps,
     }
 
