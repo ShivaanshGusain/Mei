@@ -10,11 +10,10 @@ from ..llm.tool_schema import NO_TOOL_ACTION, tool_call_system_prompt
 from ..fs_request import create_type_mismatch
 from ...security.tool_policy import shell_step_refusal
 from .prompt_builder import build_step_prompt
-from .evaluator import check_step, step_evidence, attempt_is_verified, is_verifiable_domain
+from .evaluator import check_step, step_evidence, attempt_is_verified, observation_verdict
 from ...action.executor import get_executor
 from ...action.context import ExecutionContext
 from ...core.state import get_state_machine, AgentState
-from ...core.config import VerifyResult
 from ...security.permission import USER_DECISION_CODES
 
 class MicroPlanner:
@@ -221,11 +220,12 @@ class MicroPlanner:
                             action=tool_call.get("action", ""),
                             parameters=tool_call.get("parameters", {}),
                             result=result,
-                            # Only domains verify_step actually checks get a verdict;
-                            # the rest fall through to (True, "Success") and would
-                            # misreport as verified in the planner prompt.
-                            verify_result=(VerifyResult(verified=is_ok, reason=reason)
-                                           if is_verifiable_domain(current_step.domain) else None),
+                            # 1a.7: the step's real evidence (the tool verifier's
+                            # verdict, else a real step check); no verdict when
+                            # nothing was checked. It used to be VerifyResult(
+                            # verified=is_ok) with the default confidence 1.0, so a
+                            # weak negative read "Verified: True (1.0)".
+                            verify_result=observation_verdict(evidence),
                             target_app=current_step.target
                         )
                         context.set_variable("last_observation", obs)

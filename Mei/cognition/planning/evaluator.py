@@ -2,7 +2,7 @@ import os
 from typing import List, Dict, Any, Optional, Tuple
 
 from ...core.task import IntentStep
-from ...core.config import ActionResult
+from ...core.config import ActionResult, VerifyResult
 from ...action.context import ExecutionContext
 from ..fs_request import requested_fs_type, CREATE_TOOL_TYPES, LEGACY_CREATE_TOOL, FOLDER, FILE
 
@@ -190,3 +190,15 @@ def step_evidence(result: ActionResult, checked: bool, check_reason: str) -> Dic
     if checked:
         return {"level": "verified", "confidence": None, "reason": check_reason, "source": "step_check"}
     return {"level": "none", "confidence": None, "reason": "", "source": None}
+
+
+def observation_verdict(evidence: Optional[Dict[str, Any]]) -> Optional[VerifyResult]:
+    """What the planner's next prompt is told about a finished step (1a.7):
+    "verified" -> Verified: yes, "weak" -> Verified: unverified, with the
+    verifier's own confidence (None for a yes/no step check) and reason.
+    None when nothing was checked: no claim beats a weak one."""
+    if not isinstance(evidence, dict) or evidence.get("level") not in ("verified", "weak"):
+        return None
+    return VerifyResult(verified=evidence["level"] == "verified",
+                        confidence=evidence.get("confidence"),
+                        reason=evidence.get("reason") or None)

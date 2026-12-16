@@ -23,7 +23,7 @@ class Observation:
 
     # From _verify ( if handler supports it ) 
     verified: Optional[bool] = None
-    verify_confidence: float = 0.0
+    verify_confidence: Optional[float] = None  # None: a yes/no step check, no score
     verify_reason: Optional[str] = None
 
     # Environment Snapshot 
@@ -47,15 +47,25 @@ class Observation:
         lines = []
         lines.append(f"Result: {'SUCCESS' if self.success else 'FAILED'}")  
         if self.result_data:
-            lines.append(f"Result data: {dict(list(self.result_data.items())[:3])}")
+            # The tool verifier's dict is shown as the Verified line below
+            # (1a.7); it used to be cut off here or contradict that line.
+            shown = {k: v for k, v in self.result_data.items() if k != "verification"}
+            if shown:
+                lines.append(f"Result data: {dict(list(shown.items())[:3])}")
         if self.error:
             lines.append(f"Error: {self.error}")
         if self.method_used:
             lines.append(f"Method used: {self.method_used}") 
         if self.verified is not None:
-            lines.append(f"Verified: {self.verified}"
-                         f"(confidence: {self.verify_confidence:.1f},"
-                         f"reason: {self.verify_reason})")
+            # 1a.7: "yes" / "unverified" (a successful result next to "False"
+            # read as a contradiction), with the verifier's real confidence.
+            detail = []
+            if self.verify_confidence is not None:
+                detail.append(f"confidence {self.verify_confidence:.2f}")
+            if self.verify_reason:
+                detail.append(str(self.verify_reason)[:120])
+            label = "yes" if self.verified else "unverified"
+            lines.append(f"Verified: {label}" + (f" ({'; '.join(detail)})" if detail else ""))
         
         if self.foreground_window:
             lines.append(f"Current window: {self.foreground_window}"
