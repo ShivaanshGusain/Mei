@@ -105,8 +105,9 @@ def signature(detail):
         else:
             assert typ in DETAIL_TYPES, f"unknown type {typ!r} in {first!r}"
             params[name] = (not optional, DETAIL_TYPES[typ], None)
-    # 'a: str | b: int' means either one; a '|' between quoted values is an enum.
-    either_or = "|" in re.sub(r'"[^"]*"', "", args)
+    # 'a: str | b: int' means either one; a '|' between quoted values is an enum,
+    # so drop whole quoted alternations ("up"|"down") before looking for a '|'.
+    either_or = "|" in re.sub(r'"[^"]*"(?:\s*\|\s*"[^"]*")*', "", args)
     return params, either_or
 
 
@@ -156,6 +157,17 @@ def test_schema_entries_are_well_formed(name):
             assert isinstance(default, TYPES[spec["type"]]), f"{label}: default {default!r}"
             assert spec["type"] == "bool" or not isinstance(default, bool), f"{label}: default {default!r}"
             assert enum is None or default in enum, f"{label}: default {default!r} not in enum"
+
+
+def test_signature_tells_enums_from_either_or():
+    # An enum's '|' must not switch off the required/optional check below.
+    assert signature('f(direction: "up"|"down", amount?: int)') == (
+        {"direction": (True, "str", ["up", "down"]), "amount": (False, "int", None)}, False)
+    assert signature('f(query: str | x: int + y: int, kind?: "a" | "b")')[1] is True
+    assert signature(DETAIL["scroll"])[1] is False
+    assert signature(DETAIL["write_to_file"])[1] is False
+    assert signature(DETAIL["click"])[1] is True
+    assert signature(DETAIL["terminate_app"])[1] is True
 
 
 @pytest.mark.parametrize("name", sorted(DETAIL))

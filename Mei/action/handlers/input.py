@@ -197,6 +197,10 @@ def _type_via_clipboard(text:str)->None:
     except:
         old_clipboard = ""
     
+    # Put the text on the clipboard first: without this, Ctrl+V pasted whatever
+    # the user had copied before. Not caught: if the clipboard can't be set,
+    # type_text_execute reports the failure instead of pasting the wrong text.
+    pyperclip.copy(text)
     pyautogui.hotkey('ctrl','v')
     time.sleep(0.05)
 
