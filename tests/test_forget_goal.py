@@ -217,6 +217,38 @@ def test_no_match_deletes_nothing(world, capsys):
     assert "no goal matches" in capsys.readouterr().out and world.graph.state() == before
 
 
+@pytest.mark.parametrize("yes", [False, True])
+@pytest.mark.parametrize("selector", [["--goal-id", ""], ["--goal-id", "  "],
+                                      ["--command", ""], ["--command", " . "], ["--command", "?!"]])
+def test_a_blank_selector_is_refused(world, capsys, selector, yes):
+    # A blank --goal-id used to fall through to command matching, where
+    # normalize(None) == "" matched every goal stored without a command.
+    world.graph.add_goal("goal_exec_5", None, 1)
+    world.graph.add_goal("goal_exec_6", "  ", 1)
+    before = world.graph.state()
+    assert fg.main(["--db", str(world.db), *selector] + (["--yes"] if yes else [])) == 2
+    assert "is blank" in capsys.readouterr().out
+    assert world.graph.state() == before and world.opened == [] and backups(world) == []
+
+
+def test_find_goals_never_matches_on_a_blank_selector(world):
+    world.graph.add_goal("goal_exec_5", None, 1)
+    conn = FakeConn(world.graph)
+    assert fg.find_goals(conn, goal_id="") == [], "a blank id is looked up as an id"
+    assert fg.find_goals(conn, command="") == [] and fg.find_goals(conn, command=None) == []
+    assert [g["id"] for g in fg.find_goals(conn, command=CMD.upper() + "!")] == ["goal_exec_1"]
+
+
+def test_a_goal_id_without_the_goal_prefix_is_refused(world, capsys):
+    # Its steps can't be told apart by id (action_<exec>_N), so nothing is deleted.
+    world.graph.goals["exec_7"] = dict(world.graph.goals["goal_exec_2"], id="exec_7")
+    before = world.graph.state()
+    assert fg.main(["--db", str(world.db), "--goal-id", "exec_7", "--yes"]) == 1
+    out = capsys.readouterr().out
+    assert "goal id 'exec_7' does not start with 'goal_'" in out and "Nothing deleted" in out
+    assert world.graph.state() == before
+
+
 def _stray_action(g):
     g.actions.add("action_exec_9_0"); g.next.add(("action_exec_1_1", "action_exec_9_0"))
 

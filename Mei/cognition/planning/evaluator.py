@@ -149,7 +149,15 @@ def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext
           resolved = os.path.abspath(path)
           if not os.path.exists(resolved):
               return (False, f"Expected path '{resolved}' does not exist", True)
-          return (True, f"'{resolved}' exists", True)
+      # ok/fail is decided above, as before. Only a path the tool itself
+      # reported is evidence: the planned path may have existed before a
+      # tool that touches no path (hotkey, type_text, click) ran in a file
+      # step. change_directory reports only new_cwd.
+      reported = data.get("path") or data.get("new_cwd")
+      if reported and os.path.exists(reported):
+          return (True, f"'{os.path.abspath(reported)}' exists", True)
+      if path:
+          return (True, f"Planned path '{resolved}' exists; the tool reported no path", False)
         
     return (True, "Success", False)
 
@@ -170,7 +178,8 @@ def step_evidence(result: ActionResult, checked: bool, check_reason: str) -> Dic
     - "verified" needs verified=True at confidence >= STRONG_CONFIDENCE.
       Anything else from the tool is "weak": a weak negative, a positive below
       the bar (find_element_verify can return one), or a verifier that raised
-      (verified None).
+      (verified None). A weak verdict also keeps "leaned": the tool's own
+      verified flag (True/False), None when the verifier raised.
     - Without a tool verdict (no verify_fn, or MEI_TOOL_VERIFY=0), a real step
       check counts as "verified"; it is yes/no, so its confidence is None.
     - Otherwise "none": nothing was checked.
@@ -185,8 +194,10 @@ def step_evidence(result: ActionResult, checked: bool, check_reason: str) -> Dic
         reason = str(v.get("reason") or "")
         if v.get("verified") is True and conf >= STRONG_CONFIDENCE:
             return {"level": "verified", "confidence": conf, "reason": reason, "source": "tool"}
+        leaned = v.get("verified")
         return {"level": "weak", "confidence": conf,
-                "reason": reason or "the tool's own check was inconclusive", "source": "tool"}
+                "reason": reason or "the tool's own check was inconclusive", "source": "tool",
+                "leaned": leaned if isinstance(leaned, bool) else None}
     if checked:
         return {"level": "verified", "confidence": None, "reason": check_reason, "source": "step_check"}
     return {"level": "none", "confidence": None, "reason": "", "source": None}
@@ -194,11 +205,15 @@ def step_evidence(result: ActionResult, checked: bool, check_reason: str) -> Dic
 
 def observation_verdict(evidence: Optional[Dict[str, Any]]) -> Optional[VerifyResult]:
     """What the planner's next prompt is told about a finished step (1a.7):
-    "verified" -> Verified: yes, "weak" -> Verified: unverified, with the
+    "verified" -> Verified: yes, "weak" -> Verified: unverified plus which way
+    the tool leaned (leaned=True/False; None if its verifier raised), with the
     verifier's own confidence (None for a yes/no step check) and reason.
     None when nothing was checked: no claim beats a weak one."""
     if not isinstance(evidence, dict) or evidence.get("level") not in ("verified", "weak"):
         return None
-    return VerifyResult(verified=evidence["level"] == "verified",
+    weak = evidence["level"] == "weak"
+    leaned = evidence.get("leaned") if weak else None
+    return VerifyResult(verified=not weak,
                         confidence=evidence.get("confidence"),
-                        reason=evidence.get("reason") or None)
+                        reason=evidence.get("reason") or None,
+                        leaned=leaned if isinstance(leaned, bool) else None)

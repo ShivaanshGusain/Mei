@@ -1,8 +1,9 @@
 """1a.7: the planner's next prompt shows the real verdict on the last step.
 
-- "Verified: yes" / "Verified: unverified (<confidence>; <reason>)"; no line
-  when nothing was checked. It used to be "Verified: True(confidence: 1.0,...)"
-  for every app/window/web/file step, whatever the tool's verifier said.
+- "Verified: yes" / "Verified: unverified (leaned no|yes, <confidence>; <reason>)";
+  no line when nothing was checked. It used to be "Verified: True(confidence:
+  1.0,...)" for every app/window/web/file step, whatever the tool's verifier said.
+- A long reason loses the middle of its quoted parts, never its verdict words.
 - The tool verifier's dict (result.data["verification"]) reaches that line and
   no longer appears, cut off or contradicting it, under "Result data".
 
@@ -52,9 +53,22 @@ def verdict_lines(obs):
 # ── Observation.to_prompt_str ────────────────────────────────────────────────
 
 def test_weak_negative_reads_unverified():
-    obs = Observation(success=True, verified=False, verify_confidence=0.6, verify_reason="process running, no window")
-    assert verdict_lines(obs) == ["Verified: unverified (confidence 0.60; process running, no window)"]
+    obs = Observation(success=True, verified=False, verify_confidence=0.6, verify_leaned=False,
+                      verify_reason="process running, no window")
+    assert verdict_lines(obs) == ["Verified: unverified (leaned no, confidence 0.60; process running, no window)"]
     assert "Verified: True" not in obs.to_prompt_str() and "confidence: 1.0" not in obs.to_prompt_str()
+
+
+def test_unverified_says_which_way_it_leaned():
+    weak_yes = Observation(success=True, verified=False, verify_confidence=0.7, verify_leaned=True,
+                           verify_reason="Element found")
+    assert verdict_lines(weak_yes) == ["Verified: unverified (leaned yes, confidence 0.70; Element found)"]
+    raised = Observation(success=True, verified=False, verify_confidence=0.0, verify_reason="verifier raised")
+    assert verdict_lines(raised) == ["Verified: unverified (confidence 0.00; verifier raised)"], "no direction known"
+    assert verdict_lines(Observation(success=True, verified=False, verify_leaned=False)) == [
+        "Verified: unverified (leaned no)"]
+    strong = Observation(success=True, verified=True, verify_confidence=0.95, verify_leaned=True, verify_reason="ok")
+    assert verdict_lines(strong) == ["Verified: yes (confidence 0.95; ok)"]
 
 
 def test_positive_shows_the_real_confidence():
@@ -75,7 +89,28 @@ def test_nothing_checked_no_line():
 def test_reason_is_capped():
     obs = Observation(success=True, verified=False, verify_confidence=0.6, verify_reason="r" * 500)
     (line,) = verdict_lines(obs)
-    assert line == "Verified: unverified (confidence 0.60; " + "r" * 120 + ")"
+    assert line == "Verified: unverified (confidence 0.60; " + "r" * 59 + "\u2026" + "r" * 60 + ")"
+
+
+def _reason(line):
+    return line[line.index("(") + 1:-1]
+
+
+def test_a_long_reason_never_loses_its_verdict():
+    long_path = "C:\\Users\\Asus\\" + "deep\\" * 40 + "mei_x"
+    (line,) = verdict_lines(Observation(success=True, verified=True, verify_reason=f"'{long_path}' is a folder"))
+    assert line.startswith("Verified: yes ('C:\\Users\\Asus\\") and line.endswith("\\mei_x' is a folder)")
+    assert len(_reason(line)) == 120 and "\u2026" in line and line.count("'") == 2
+    title, target = "A very long browser tab title " * 8, "an equally long target name " * 3
+    (line,) = verdict_lines(Observation(success=True, verified=True,
+                                        verify_reason=f"Foreground window '{title}' matches '{target}'"))
+    assert line.startswith("Verified: yes (Foreground window 'A very") and "' matches '" in line
+    assert line.endswith("name ')") and len(_reason(line)) <= 120
+    (line,) = verdict_lines(Observation(success=True, verified=True, verify_reason=f"'{long_path}' exists"))
+    assert line.endswith("mei_x' exists)") and len(_reason(line)) == 120
+    short = "Process 'notepad' is running but no window was found"
+    assert verdict_lines(Observation(success=True, verified=False, verify_reason=short)) == [
+        f"Verified: unverified ({short})"]
 
 
 def test_result_data_drops_the_verification_dict():
@@ -103,6 +138,11 @@ def test_observation_verdict(evaluator):
     assert verdict(None) is None and verdict({"level": "none"}) is None and verdict("verified") is None
     assert verdict({"level": "weak", "confidence": 0.6, "reason": "no window"}) == VerifyResult(
         verified=False, confidence=0.6, reason="no window")
+    assert verdict({"level": "weak", "confidence": 0.6, "reason": "no window", "leaned": False}) == VerifyResult(
+        verified=False, confidence=0.6, reason="no window", leaned=False)
+    assert verdict({"level": "weak", "confidence": 0.7, "reason": "found", "leaned": True}).leaned is True
+    assert verdict({"level": "weak", "confidence": 0.0, "reason": "raised", "leaned": None}).leaned is None
+    assert verdict({"level": "verified", "confidence": 0.95, "reason": "ok", "leaned": True}).leaned is None
     assert verdict({"level": "verified", "confidence": None, "reason": "'C:/x' exists"}) == VerifyResult(
         verified=True, confidence=None, reason="'C:/x' exists")
     assert verdict({"level": "verified", "confidence": 0.95, "reason": ""}).reason is None
@@ -153,7 +193,8 @@ def test_weak_launch_reaches_the_next_prompt(evaluator, observation, pb):
                                                  target_app="notepad")
     block = pb._format_last_observation(obs)
     assert block.startswith("\nLAST OBSERVATION:")
-    assert "  Verified: unverified (confidence 0.60; Process 'notepad' is running but no window was found)" in block
+    assert ("  Verified: unverified (leaned no, confidence 0.60; "
+            "Process 'notepad' is running but no window was found)") in block
     assert "verification" not in block and "Result data: {'app_name': 'notepad', 'pid': 1}" in block
 
 
@@ -225,18 +266,27 @@ def _last_verdict(mp, step, call, result=None):
     return verdict_lines(ctx.vars["last_observation"])
 
 
-def test_weak_tool_verdict_is_shown_as_unverified(mp):
-    weak = {"verification": {"verified": False, "confidence": 0.6, "reason": "process running, no window"}}
+@pytest.mark.parametrize("verified, confidence, want", [
+    (False, 0.6, "Verified: unverified (leaned no, confidence 0.60; process running, no window)"),
+    (True, 0.7, "Verified: unverified (leaned yes, confidence 0.70; process running, no window)"),
+])
+def test_weak_tool_verdict_is_shown_as_unverified(mp, verified, confidence, want):
+    weak = {"verification": {"verified": verified, "confidence": confidence, "reason": "process running, no window"}}
     step = IntentStep(step_id=1, description="Open Notepad", expected_output="", domain="app")
     lines = _last_verdict(mp, step, {"action": "launch_app", "parameters": {"app_name": "notepad"}},
                           lambda: ActionResult(success=True, data=dict(weak), method_used="subprocess"))
-    assert lines == ["Verified: unverified (confidence 0.60; process running, no window)"]
+    assert lines == [want]
 
 
 def test_step_check_is_shown_with_what_was_seen(mp, tmp_path):
     step = IntentStep(step_id=1, description="Create a new folder named mei_x", expected_output="", domain="file")
     lines = _last_verdict(mp, step, {"action": "create_folder", "parameters": {"path": str(tmp_path / "mei_x")}})
-    assert lines == [f"Verified: yes ('{tmp_path / 'mei_x'}' is a folder)"]
+    # Whatever the temp path's length: a long one loses its middle, never the verdict.
+    (line,) = lines
+    assert line.startswith("Verified: yes ('") and line.endswith("mei_x' is a folder)"), line
+    assert len(_reason(line)) <= 120
+    if len(str(tmp_path / "mei_x")) <= 120 - len("'' is a folder"):
+        assert line == f"Verified: yes ('{tmp_path / 'mei_x'}' is a folder)"
 
 
 @pytest.mark.parametrize("domain", ["app", "input"])

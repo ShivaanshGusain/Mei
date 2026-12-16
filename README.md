@@ -18,9 +18,12 @@ screen understanding when standard automation can't reach an app's UI.
 
 - **Fully local** — intent understanding and planning run on local GGUF
   models via `llama.cpp`; nothing is sent to a cloud LLM API.
-- **Tiered execution** — remembers goals it's successfully completed before
-  and can replay them directly once they've proven reliable, falling back to
-  full reasoning for anything new or recently unreliable.
+- **Tiered execution** — remembers goals it has completed before. A stored
+  goal is used only when you repeat its command exactly (extra spaces aside;
+  `kuzu.replay_exact_command_only`), and then the planner still picks each
+  tool call, using the stored steps as hints. Replaying stored tool calls
+  directly, with no model, is off unless `kuzu.enable_tier1_replay: true`.
+  Anything else gets full reasoning.
 - **OS automation** — launches and controls applications, windows, and
   keyboard/mouse input via Windows UI Automation.
 - **Dynamic browser control** — discovers whichever browsers are actually
@@ -176,10 +179,11 @@ walkthrough.
 
 ## Architecture
 
-In short: a command goes through memory lookup → (depending on how
-confident/reliable the match is) either a direct replay, a lighter
-re-verification, or a full intent-decomposition-and-planning pass → tool
-execution → observation → memory update. Tools are organized by domain (app,
+In short: a command goes through memory lookup → either a planner pass over
+the stored steps (only for an exact repeat of a stored command) or a full
+intent-decomposition-and-planning pass → tool execution → observation →
+memory update. Direct replay of stored tool calls is off unless
+`kuzu.enable_tier1_replay: true`. Tools are organized by domain (app,
 window, input, web, filesystem, system) behind a shared executor and
 validation/verification layer.
 

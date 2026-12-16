@@ -67,9 +67,11 @@ def _get_tier(confidence: float, stability: float, verified_total: int, verified
 
 
 def _normalize_command(text) -> str:
-    """A command as the exact-repeat check compares it: case, runs of spaces
-    and a final .!? don't matter."""
-    return " ".join(str(text or "").lower().split()).rstrip(".!? ")
+    """A command as the exact-repeat check compares it: only leading, trailing
+    and repeated whitespace is ignored. Case and punctuation count, because
+    Tier 2 hints replay the stored literals: "type Hello World" must not
+    replay as "type hello world"."""
+    return " ".join(str(text or "").split())
 
 
 def _actions_to_intent_steps(actions: list) -> List[IntentStep]:

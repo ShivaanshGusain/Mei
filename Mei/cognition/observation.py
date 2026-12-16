@@ -43,6 +43,7 @@ class ObservationBuilder:
             obs.verified = verify_result.verified
             obs.verify_confidence = verify_result.confidence
             obs.verify_reason = verify_result.reason
+            obs.verify_leaned = getattr(verify_result, "leaned", None)
 
         self._collect_window_state(obs)
 

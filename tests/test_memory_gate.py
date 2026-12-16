@@ -131,6 +131,53 @@ def test_trivial_passes_are_not_checks(evaluator, tmp_path):
     assert evaluator.check_step(ns_step(), failed, None) == (False, "boom", False)
 
 
+def test_a_planned_path_is_no_evidence_for_a_tool_that_reported_none(evaluator, tmp_path):
+    # "Save notes.txt" -> hotkey: notes.txt existing before the step is not a
+    # confirmation (1a.6 review). ok/fail is unchanged; only `checked` differs.
+    notes = tmp_path / "notes.txt"; notes.write_text("x", encoding="utf-8")
+    save = ns_step(description="Save notes.txt", parameters={"path": str(notes)})
+    by_target = ns_step(description="Save notes.txt", target=str(notes))
+    for step in (save, by_target):
+        for action, result in (("hotkey", ok(keys="ctrl+s")), ("type_text", ok(text="hi", chars=2)),
+                               ("click", ok()), ("get_cwd", ok(cwd=str(tmp_path), exists=True))):
+            got_ok, reason, checked = evaluator.check_step(step, result, None, action=action)
+            assert (got_ok, checked) == (True, False), (action, reason)
+            assert evaluator.step_evidence(result, checked, reason)["level"] == "none", action
+            assert evaluator.verify_step(step, result, None, action=action) == (True, reason)
+    # A planned path that is missing still fails the step, as before.
+    missing = ns_step(parameters={"path": str(tmp_path / "nope.txt")})
+    got_ok, reason, _ = evaluator.check_step(missing, ok(keys="ctrl+s"), None, action="hotkey")
+    assert got_ok is False and "does not exist" in reason
+    # A reported working folder that is gone is no evidence, and no failure either (as before).
+    gone_cwd = ok(old_cwd="C:/", new_cwd=str(tmp_path / "gone"))
+    assert evaluator.check_step(ns_step(), gone_cwd, None, action="change_directory") == (True, "Success", False)
+
+
+def test_a_path_the_tool_reported_is_evidence(evaluator, tmp_path):
+    notes = tmp_path / "notes.txt"; notes.write_text("x", encoding="utf-8")
+    folder = tmp_path / "work"; folder.mkdir()
+    moved = tmp_path / "moved.txt"; moved.write_text("x", encoding="utf-8")
+    cases = [  # (step, result, action, text in the reason)
+        (ns_step(description="Create a file named notes.txt", parameters={"path": str(notes)}),
+         ok(path=str(notes), type="file"), "create_file", "is a file"),
+        (ns_step(parameters={"path": str(notes)}), ok(source=str(notes), destination=str(moved)),
+         "rename_or_move", f"'{moved}' exists"),
+        # change_directory reports only new_cwd; open_folder reports path and new_cwd.
+        (ns_step(parameters={"path": str(folder)}), ok(old_cwd="C:/", new_cwd=str(folder)),
+         "change_directory", f"'{folder}' exists"),
+        (ns_step(), ok(old_cwd="C:/", new_cwd=str(folder)), "change_directory", f"'{folder}' exists"),
+        (ns_step(parameters={"path": str(folder)}),
+         ok(path=str(folder), opened_in_explorer=True, old_cwd="C:/", new_cwd=str(folder)),
+         "open_folder", f"'{folder}' exists"),
+        (ns_step(), ok(path=str(notes), content="x"), "read_file", f"'{notes}' exists"),
+    ]
+    for step, result, action, text in cases:
+        got_ok, reason, checked = evaluator.check_step(step, result, None, action=action)
+        assert (got_ok, checked) == (True, True), (action, reason)
+        assert text in reason, (action, reason)
+        assert evaluator.step_evidence(result, checked, reason)["level"] == "verified", action
+
+
 # ── step_evidence ────────────────────────────────────────────────────────────
 
 def _v(verified, confidence, reason="r"):
@@ -163,6 +210,13 @@ def test_step_evidence_keeps_the_tool_reason(evaluator):
     assert ev["reason"] == "process running, no window"
     ev = evaluator.step_evidence(ok(**_v(False, 0.6, "")), False, "Success")
     assert ev["reason"] == "the tool's own check was inconclusive"
+
+
+@pytest.mark.parametrize("verified, confidence, leaned", [
+    (False, 0.6, False), (True, 0.7, True), (None, 0.0, None), ("yes", 0.7, None)])
+def test_a_weak_verdict_keeps_which_way_it_leaned(evaluator, verified, confidence, leaned):
+    ev = evaluator.step_evidence(ok(**_v(verified, confidence)), False, "Success")
+    assert ev["level"] == "weak" and ev["leaned"] is leaned
 
 
 def test_strong_confidence_matches_blocking_policy(evaluator):

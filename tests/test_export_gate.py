@@ -174,3 +174,67 @@ def test_unserializable_result_does_not_abort_the_write(episodic, capsys):
     assert "Error in write_episode" not in capsys.readouterr().out
     assert len(_observations(episodic.conn)) == 2
     assert sum("MERGE (a1)-[:NEXT_ACTION" in q for q, _ in episodic.conn.calls) == 1
+
+
+# ── on a real Kùzu database ──────────────────────────────────────────────────
+
+def test_exporter_on_a_scratch_kuzu_database(monkeypatch, tmp_path, capsys, exporter):
+    """The exporter's own Cypher on a temporary Kùzu database (never Mei's memory),
+    filled by the real episodic writer. Kùzu 0.11 rejected ORDER BY g.created_at
+    after RETURN DISTINCT ('Variable g is not in scope') and NEXT_ACTION*0..50
+    (the upper bound is 30), so the 1a.6c gate had never run."""
+    pytest.importorskip("kuzu")
+    for name in ("Mei.memory", "Mei.memory.graph"):
+        monkeypatch.setitem(sys.modules, name, _pkg(name))
+
+    def load(name, relpath):
+        spec = importlib.util.spec_from_file_location(name, REPO / relpath)
+        mod = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, mod)
+        spec.loader.exec_module(mod)
+        return mod
+
+    connection = load("Mei.memory.graph.connection", "Mei/memory/graph/connection.py")
+    schema = load("Mei.memory.graph.schema", "Mei/memory/graph/schema.py")
+    monkeypatch.setitem(sys.modules, "Mei.memory.graph.embedder",
+                        _mod("Mei.memory.graph.embedder", embed=lambda text: [0.01] * 383 + [float(len(text))]))
+    episodic = load("Mei.memory.graph.episodic", "Mei/memory/graph/episodic.py")
+
+    conn = connection.KuzuConnection(str(tmp_path / "kuzu_memory"))
+    monkeypatch.setattr(connection, "_instance", conn)
+    try:
+        schema.apply_schema(conn)
+        schema.create_vector_index(conn)   # as Mei's bootstrap does
+        verified = {"level": "verified", "confidence": None, "reason": "seen", "source": "step_check"}
+
+        def steps(name, evidence):
+            return [{"action": tool, "parameters": {"path": f"C:/{name}"}, "success": True,
+                     "data": {"path": f"C:/{name}"}, "step_description": f"{desc} {name}",
+                     "step_domain": "file", "step_expected_output": "", "evidence": evidence}
+                    for tool, desc in (("create_folder", "Create a folder named"), ("list_files", "List"))]
+
+        episodic.write_episode(execution_id="exec_legacy", session_id="s", intent={"raw_command": "make old"},
+                               step_results=steps("old", None), success=True, duration_ms=0)
+        episodic.write_episode(execution_id="exec_new", session_id="s", intent={"raw_command": "make new"},
+                               step_results=steps("new", verified), success=True, duration_ms=0, verified=True)
+        assert "Error in write_episode" not in capsys.readouterr().out
+        monkeypatch.setattr(exporter, "_build_prompt_from_stored", lambda **k: ("PROMPT", []))
+
+        def export(**kw):
+            out = tmp_path / "dataset.jsonl"
+            exporter.export_dataset(min_steps=2, output_path=str(out), **kw)
+            printed = capsys.readouterr().out
+            rows = [json.loads(line)["metadata"] for line in out.read_text(encoding="utf-8").splitlines()]
+            return [(r["goal_id"], r["step_index"], r["tool_name"]) for r in rows], printed
+
+        rows, printed = export()
+        assert "Found 2 multi-step goals" in printed, printed
+        assert rows == [("goal_exec_new", 0, "create_folder"), ("goal_exec_new", 1, "list_files")], printed
+        assert "Goals skipped (not every step verified; --include-unverified keeps them): 1" in printed
+
+        rows, printed = export(only_verified=False)
+        assert sorted(rows) == [("goal_exec_legacy", 0, "create_folder"), ("goal_exec_legacy", 1, "list_files"),
+                                ("goal_exec_new", 0, "create_folder"), ("goal_exec_new", 1, "list_files")], printed
+        assert "Goals skipped (not every step verified; --include-unverified keeps them): 0" in printed
+    finally:
+        conn.close()

@@ -94,7 +94,10 @@ open_db = KuzuDB   # tests replace this
 
 
 def normalize(text) -> str:
-    """Same as pipeline._normalize_command: case, runs of spaces and a final .!? ignored."""
+    """Case, runs of spaces and a final .!? ignored. Looser than the pipeline's
+    exact-repeat match (pipeline._normalize_command keeps case and punctuation),
+    so the goal can be found by how the command reads; more than one match is
+    refused, and the dry run shows the stored command."""
     return " ".join(str(text or "").lower().split()).rstrip(".!? ")
 
 
@@ -122,9 +125,13 @@ def _count(conn, query, params) -> int:
 
 
 def find_goals(conn, goal_id=None, command=None) -> list:
-    if goal_id:
+    # "is not None": a blank --goal-id must not fall through to command
+    # matching, where normalize(None) == "" matches goals with no command.
+    if goal_id is not None:
         return conn.execute(Q_GOAL_BY_ID, {"gid": goal_id})
     want = normalize(command)
+    if not want:
+        return []
     return [g for g in conn.execute(Q_ALL_GOALS) if normalize(g.get("raw_command")) == want]
 
 
@@ -258,6 +265,14 @@ def main(argv=None) -> int:
     which.add_argument("--command", help="the goal's command (case, spaces and a final .!? ignored)")
     parser.add_argument("--yes", action="store_true", help="really delete it (after a backup)")
     args = parser.parse_args(argv)
+
+    if args.goal_id is not None and not args.goal_id.strip():
+        print("[forget_goal] --goal-id is blank. Nothing done.")
+        return 2
+    if args.command is not None and not normalize(args.command):
+        print("[forget_goal] --command is blank (nothing is left once case, spaces and a final .!? "
+              "are ignored). Nothing done.")
+        return 2
 
     db = Path(args.db)
     if not db.exists():

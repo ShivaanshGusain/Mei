@@ -11,6 +11,38 @@ if TYPE_CHECKING:
     from .task import Intent, Plan
 ROOT_DIR = Path(__file__).parent.parent.parent
 
+VERDICT_REASON_MAX = 120   # characters of a verdict reason shown in the planner prompt
+
+
+def _short_reason(text, limit: int = VERDICT_REASON_MAX) -> str:
+    """A verdict reason in at most `limit` characters, without cutting the verdict.
+    The words outside quotes ("is a folder", "exists", "matches") are the verdict,
+    so the quoted parts (paths, window titles, URLs) lose their middle first
+    ("\u2026"). Only when that is not enough (unpaired quotes, long unquoted text)
+    does the whole text lose its middle; its start and end are kept."""
+    text = str(text)
+    if len(text) <= limit:
+        return text
+
+    def middle(s, n):
+        if len(s) <= n:
+            return s
+        head = (n - 1) // 2
+        return s[:head] + "\u2026" + s[len(s) - (n - 1 - head):]
+
+    parts = text.split("'")   # odd indexes are quoted when the quotes pair up
+    inner = parts[1::2]
+    budget = limit - (len(text) - sum(len(q) for q in inner))
+    if len(parts) % 2 == 1 and inner and budget >= 8 * len(inner):
+        caps, left = {}, budget   # share the budget, shortest quoted part first
+        for n, i in enumerate(sorted(range(len(inner)), key=lambda i: len(inner[i]))):
+            caps[i] = min(len(inner[i]), left // (len(inner) - n))
+            left -= caps[i]
+        parts[1::2] = [middle(q, caps[i]) for i, q in enumerate(inner)]
+        return "'".join(parts)
+    return middle(text, limit)
+
+
 @dataclass
 class Observation:
     """Result of executing a single step — fed back to the planner."""
@@ -25,6 +57,7 @@ class Observation:
     verified: Optional[bool] = None
     verify_confidence: Optional[float] = None  # None: a yes/no step check, no score
     verify_reason: Optional[str] = None
+    verify_leaned: Optional[bool] = None  # an unverified verdict's direction; None: unknown
 
     # Environment Snapshot 
     
@@ -59,11 +92,15 @@ class Observation:
         if self.verified is not None:
             # 1a.7: "yes" / "unverified" (a successful result next to "False"
             # read as a contradiction), with the verifier's real confidence.
-            detail = []
+            # An unverified verdict says which way the tool leaned.
+            head = []
+            if not self.verified and self.verify_leaned is not None:
+                head.append("leaned yes" if self.verify_leaned else "leaned no")
             if self.verify_confidence is not None:
-                detail.append(f"confidence {self.verify_confidence:.2f}")
+                head.append(f"confidence {self.verify_confidence:.2f}")
+            detail = [", ".join(head)] if head else []
             if self.verify_reason:
-                detail.append(str(self.verify_reason)[:120])
+                detail.append(_short_reason(self.verify_reason))
             label = "yes" if self.verified else "unverified"
             lines.append(f"Verified: {label}" + (f" ({'; '.join(detail)})" if detail else ""))
         
@@ -112,9 +149,9 @@ class KuzuMemoryConfig:
     # slots): stored literals can be wrong (F6, 2026-11-28); a goal that would
     # qualify runs as Tier 2 instead. Only a real `true` turns it on.
     enable_tier1_replay: bool = False
-    # Use a remembered goal only for a repeat of its own command (case, spaces
-    # and a final .!? ignored). Tier 2 prompts show the stored step text, never
-    # the new command. Only a real `false` turns it off.
+    # Use a remembered goal only for a repeat of its own command (only extra
+    # whitespace ignored; case and punctuation count). Tier 2 prompts show the
+    # stored step text, never the new command. Only a real `false` turns it off.
     replay_exact_command_only: bool = True
 
 
@@ -414,6 +451,7 @@ class VerifyResult:
     verified: bool
     confidence: float = 1.0  
     reason: Optional[str] = None
+    leaned: Optional[bool] = None   # unverified: the way a weak verdict leaned (1a.7)
 
 @dataclass
 class GoalVerifyResult:

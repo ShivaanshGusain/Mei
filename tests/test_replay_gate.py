@@ -4,7 +4,9 @@
   is true; a goal that would qualify runs as Tier 2.
 - Until Phase 5, memory is used only for a repeat of the stored command
   (kuzu.replay_exact_command_only, on by default): Tier 2 prompts never show
-  the new command, so a similar one would redo the old one.
+  the new command, so a similar one would redo the old one. Only extra
+  whitespace is ignored: case and punctuation count ("type Hello World" is not
+  "type hello world").
 - Tier 1 replays record per-step evidence too, and every failure counts.
 
 Runs on any OS: pipeline.py and evaluator.py are the real code, loaded from
@@ -160,8 +162,11 @@ def test_get_tier_never_returns_1_unless_allowed(pl):
 
 
 @pytest.mark.parametrize("a, b, same", [
-    ("Create a folder named X on the Desktop.", "create a folder  named x on the desktop", True),
-    ("open notepad!", " Open Notepad ", True),
+    ("Create a folder  named X\ton the Desktop ", " Create a folder named X on the Desktop", True),
+    ("Open Notepad", "  Open\n Notepad  ", True),
+    ("type Hello World", "type hello world", False),   # the stored literal would be replayed
+    ("Create a folder named X on the Desktop.", "Create a folder named X on the Desktop", False),
+    ("open notepad!", "open notepad", False),
     ("delete report_2024.txt from the Desktop", "delete report_2025.txt from the Desktop", False),
     (None, "", True),
     (None, "open notepad", False),
@@ -228,14 +233,26 @@ def test_tier1_failure_counts_whatever_the_step(pl, tmp_path):
 
 
 @pytest.mark.parametrize("typed", [
-    "create a folder named reports on the desktop.",
-    "Create a folder   named Reports on the Desktop!",
+    STORED_COMMAND,
+    "  Create a folder   named reports on the Desktop ",
+    "Create a folder named reports\ton the Desktop",
 ])
 def test_an_exact_repeat_uses_memory(pl, tmp_path, typed):
     arm(pl, tmp_path)
     assert pl.mod._do_process_user_command(typed, Ctx()) is True
     assert found(pl) == [2] and pl.decomposed == []
     assert pl.planned[0].raw_command == typed
+
+
+@pytest.mark.parametrize("typed", [
+    "create a folder named reports on the desktop",
+    "Create a folder named Reports on the Desktop",
+    "Create a folder named reports on the Desktop.",
+])
+def test_case_and_punctuation_make_a_different_command(pl, tmp_path, typed):
+    arm(pl, tmp_path)
+    assert pl.mod._do_process_user_command(typed, Ctx()) is True
+    assert pl.decomposed == [typed] and found(pl) == [] and pl.procedures == []
 
 
 def test_a_different_command_is_decomposed_fresh(pl, tmp_path, capsys):

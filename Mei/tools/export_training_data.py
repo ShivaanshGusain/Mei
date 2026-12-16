@@ -145,8 +145,10 @@ def export_dataset(
                     g.action AS intent_action,
                     g.target AS intent_target,
                     g.created_at AS created_at
-    ORDER BY g.created_at DESC
+    ORDER BY created_at DESC
     """
+    # Order by the alias: after RETURN DISTINCT, Kuzu 0.11 no longer sees g
+    # ("Variable g is not in scope").
     goals = conn.execute(goals_query)
 
     if not goals:
@@ -168,10 +170,11 @@ def export_dataset(
             goal_id = goal_row["goal_id"]
             raw_command = goal_row["raw_command"]
 
-            # Fetch the full action chain in order
+            # Fetch the full action chain in order (30 is Kuzu's maximum
+            # upper bound for a variable-length relationship)
             chain_query = """
             MATCH (g:Goal {id: $gid})-[:ACHIEVED_BY]->(first:Action)
-            MATCH p = (first)-[:NEXT_ACTION*0..50]->(a:Action)
+            MATCH p = (first)-[:NEXT_ACTION*0..30]->(a:Action)
             OPTIONAL MATCH (a)-[:RESULTED_IN]->(o:Observation)
             RETURN a.id AS action_id,
                     a.tool_name AS tool_name,
