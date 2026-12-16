@@ -296,7 +296,8 @@ def test_evaluator_create_check(evaluator, tmp_path):
     ok, why = evaluator.verify_step(folder_step_, created(empty_file, type="file"), None, action=LEGACY)
     assert ok is False and "asks for a folder" in why and str(empty_file) in why
     assert evaluator.verify_step(folder_step_, created(empty_file), None)[0] is True, "action=None: checks as before"
-    assert evaluator.verify_step(folder_step_, created(folder), None, action="create_folder") == (True, "Success")
+    assert evaluator.verify_step(folder_step_, created(folder), None, action="create_folder") == (
+        True, f"'{folder}' is a folder")
     assert evaluator.verify_step(folder_step_, created(folder), None, action=LEGACY)[0] is True
     # No type in the step text: the tool's own type is expected; the legacy alias has none.
     unclear = ns_step("Create mei_x on the Desktop")
@@ -425,10 +426,14 @@ def test_folder_location_does_not_anchor_create_folder_or_shape_the_example(pb, 
 
 
 def _arm_tier1(pipeline, monkeypatch, actions, executor, planner):
+    # Tier 1 is opt-in since 1a.6, and memory is used only for a repeat of the
+    # stored command: these replays are both.
     candidate = {"id": "g1", "confidence": 0.99, "stability_score": 0.9,
-                 "verified_total_count": 3, "verified_reliability": 1.0}
+                 "verified_total_count": 3, "verified_reliability": 1.0,
+                 "raw_command": "Create a folder named mei_x on the Desktop"}
     monkeypatch.setattr(pipeline, "get_config", lambda: SimpleNamespace(
-        kuzu=SimpleNamespace(enable_graph_memory=True, bypass_confidence_threshold=0.8)))
+        kuzu=SimpleNamespace(enable_graph_memory=True, bypass_confidence_threshold=0.8,
+                             enable_tier1_replay=True)))
     monkeypatch.setattr(pipeline, "find_matching_goal", lambda text, threshold: candidate)
     monkeypatch.setattr(pipeline, "get_procedure", lambda gid: actions)
     monkeypatch.setattr(pipeline, "get_executor", lambda: executor)

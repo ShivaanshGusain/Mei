@@ -306,7 +306,8 @@ def test_evaluator_on_move_results(fsm, evaluator, root):
     (root / "a.txt").write_text("A"); (root / "d").mkdir()
     step = types.SimpleNamespace(domain="file", target=None, parameters={})
     r = move(fsm, root / "a.txt", root / "d")
-    assert evaluator.verify_step(step, r, None, action="rename_or_move") == (True, "Success")
+    assert evaluator.verify_step(step, r, None, action="rename_or_move") == (
+        True, f"'{r.data['destination']}' exists")
     r2 = move(fsm, root / "d" / "a.txt", root / "d")
     assert evaluator.verify_step(step, r2, None, action="rename_or_move")[0] is False
 
@@ -509,4 +510,5 @@ def test_evaluator_on_download_result(fsm, evaluator, root, http):
     http.resp = FakeResp([b"ab"])
     r = dl(fsm, root / "a.zip")
     step = types.SimpleNamespace(domain="file", target=None, parameters={})
-    assert evaluator.verify_step(step, r, None, action="download_file") == (True, "Success")
+    assert evaluator.verify_step(step, r, None, action="download_file") == (
+        True, f"'{r.data['destination']}' exists")

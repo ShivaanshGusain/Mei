@@ -98,6 +98,14 @@ class KuzuMemoryConfig:
     embedding_model : str = "all-MiniLM-L6-v2"
     bypass_confidence_threshold : float = 0.85
     enable_graph_memory: bool = True
+    # Tier 1 = replay stored tool calls with no LLM. Off until Phase 5 (typed
+    # slots): stored literals can be wrong (F6, 2026-11-28); a goal that would
+    # qualify runs as Tier 2 instead. Only a real `true` turns it on.
+    enable_tier1_replay: bool = False
+    # Use a remembered goal only for a repeat of its own command (case, spaces
+    # and a final .!? ignored). Tier 2 prompts show the stored step text, never
+    # the new command. Only a real `false` turns it off.
+    replay_exact_command_only: bool = True
 
 
 """——————————————Old Memory——————————————"""

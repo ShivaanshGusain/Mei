@@ -80,8 +80,8 @@ def update_goal_stats(goal_id: str, success: bool, duration_ms: float, verified:
 
     `verified` distinguishes "the steps ran without error" from "a real
     domain-specific check confirmed the outcome" (see
-    cognition.planning.evaluator.sequence_has_verified_evidence /
-    is_verifiable_domain).
+    cognition.planning.evaluator.attempt_is_verified: every failure, and a
+    success only when every step was confirmed).
 
     `verified_reliability` is an EMA over verified attempts only, using the
     same decay as `stability_score` — deliberately NOT a lifetime

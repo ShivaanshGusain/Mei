@@ -9,7 +9,7 @@ from ..action.context import ExecutionContext
 
 from ..cognition.intent import get_intent_extractor
 from ..cognition.planning.microplanner import get_microplanner
-from ..cognition.planning.evaluator import verify_step
+from ..cognition.planning.evaluator import check_step, step_evidence, attempt_is_verified
 from ..cognition.fs_request import LEGACY_CREATE_TOOL, create_type_mismatch
 from ..perception.System.windows import WindowManager
 from .config import get_config, ActionResult
@@ -32,7 +32,8 @@ TIER2_CONFIDENCE: float = 0.80
 TIER2_STABILITY:  float = 0.50
 
 
-def _get_tier(confidence: float, stability: float, verified_total: int, verified_reliability: float) -> int:
+def _get_tier(confidence: float, stability: float, verified_total: int, verified_reliability: float,
+              allow_tier1: bool = False) -> int:
     """
     Gatekeeping matrix:
 
@@ -46,15 +47,29 @@ def _get_tier(confidence: float, stability: float, verified_total: int, verified
 
     Tier 1: confidence ≥ 0.95 AND stability ≥ 0.75 AND verified_reliability ≥ 0.75
             (with at least one verified attempt on record) → full bypass
+            Only with allow_tier1 (kuzu.enable_tier1_replay, off by default
+            until Phase 5): stored literals can be wrong (F6), so a goal that
+            would qualify runs as Tier 2 instead.
     Tier 2: confidence ≥ 0.80 OR  stability ≥ 0.50  → skip intent LLM, planner executes
     Tier 3: everything else                          → full decompose (intent + planner)
+
+    Tier 3 is unreachable with the default bypass_confidence_threshold (0.85):
+    find_matching_goal returns only matches above it, and all of them pass
+    TIER2_CONFIDENCE (0.80). Left as is until Phase 5 (verify_macro has never
+    run in production; fresh decomposition is the fallback).
     """
-    if (confidence >= TIER1_CONFIDENCE and stability >= TIER1_STABILITY
+    if (allow_tier1 and confidence >= TIER1_CONFIDENCE and stability >= TIER1_STABILITY
             and verified_total > 0 and verified_reliability >= TIER1_VERIFIED_RATIO):
         return 1
     if confidence >= TIER2_CONFIDENCE or stability >= TIER2_STABILITY:
         return 2
     return 3
+
+
+def _normalize_command(text) -> str:
+    """A command as the exact-repeat check compares it: case, runs of spaces
+    and a final .!? don't matter."""
+    return " ".join(str(text or "").lower().split()).rstrip(".!? ")
 
 
 def _actions_to_intent_steps(actions: list) -> List[IntentStep]:
@@ -120,6 +135,16 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
     candidate = find_matching_goal(text, get_config().kuzu.bypass_confidence_threshold)
     print(f"[Pipeline] Memory lookup: candidate={candidate}")
 
+    # 1a.6: until Phase 5, a remembered goal is used only for a repeat of its
+    # own command. Tier 2 prompts show the stored step text and parameters,
+    # never the new command, so a similar command (report_2024 vs report_2025)
+    # would redo the old one. Only a real False in config turns this off.
+    if (candidate and getattr(get_config().kuzu, "replay_exact_command_only", True) is not False
+            and _normalize_command(candidate.get("raw_command")) != _normalize_command(text)):
+        print(f"[Pipeline] Memory match is a different command "
+              f"({candidate.get('raw_command')!r}); decomposing fresh.")
+        candidate = None
+
     if candidate:
         context.set_variable("matched_goal_id", candidate["id"])
         actions    = get_procedure(candidate["id"])
@@ -127,7 +152,13 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
         stability  = float(candidate.get("stability_score") or 0.5)
         verified_total       = int(candidate.get("verified_total_count") or 0)
         verified_reliability = float(candidate.get("verified_reliability") or 0.5)
-        tier       = _get_tier(confidence, stability, verified_total, verified_reliability)
+        # 1a.6: blind replay only when config turns it on (a real True).
+        tier1_allowed = getattr(get_config().kuzu, "enable_tier1_replay", False) is True
+        tier       = _get_tier(confidence, stability, verified_total, verified_reliability,
+                               allow_tier1=tier1_allowed)
+        if not tier1_allowed and _get_tier(confidence, stability, verified_total,
+                                           verified_reliability, allow_tier1=True) == 1:
+            print("[Pipeline] Tier 1 replay is off (kuzu.enable_tier1_replay=false); using Tier 2.")
 
         print(f"[Pipeline] Memory: confidence={confidence:.4f}, "
               f"stability={stability:.3f}, verified_reliability={verified_reliability:.3f} "
@@ -143,6 +174,7 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
 
                 intent_steps = _actions_to_intent_steps(actions)
                 succeeded    = []   # list of (tool_name, params, result)
+                evidences    = []   # step_evidence per succeeded step (1a.6)
 
                 for i, (action, intent_step) in enumerate(zip(actions, intent_steps)):
                     tool_name = action.get("tool_name", "")
@@ -169,10 +201,11 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                     mismatch = create_type_mismatch(intent_step, tool_name, params)
                     result = (ActionResult(success=False, error=mismatch, error_code="type_mismatch")
                               if mismatch else executor.execute_single_action(tool_name, params, context))
-                    is_ok, reason = verify_step(intent_step, result, context, action=tool_name)
+                    is_ok, reason, checked = check_step(intent_step, result, context, action=tool_name)
 
                     if result.success and is_ok:
                         succeeded.append((tool_name, params, result))
+                        evidences.append(step_evidence(result, checked, reason))
 
                         # Keep context current for env_state injection
                         completed = context.get_variable("completed_steps", [])
@@ -207,11 +240,10 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                         # target website changed) keeps its Tier 1 trust forever.
                         try:
                             from ..memory.graph.procedural import update_goal_stats
-                            from ..cognition.planning.evaluator import is_verifiable_domain
                             update_goal_stats(
                                 candidate["id"], success=False,
                                 duration_ms=context.elapsed_time_ms(),
-                                verified=is_verifiable_domain(intent_step.domain),
+                                verified=attempt_is_verified([], failed=True),
                             )
                         except Exception as e:
                             print(f"[Pipeline] Failed to record Tier 1 failure stats: {e}")
@@ -245,8 +277,9 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                         "step_description":     s.description,
                         "step_domain":          s.domain,
                         "step_expected_output": s.expected_output,
+                        "evidence":             ev,
                     }
-                    for (tool, params, r), s in zip(succeeded, intent_steps)
+                    for (tool, params, r), s, ev in zip(succeeded, intent_steps, evidences)
                 ]
                 planner._commit_to_graph(
                     IntentSequence(

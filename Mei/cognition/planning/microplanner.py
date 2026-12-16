@@ -10,7 +10,7 @@ from ..llm.tool_schema import NO_TOOL_ACTION, tool_call_system_prompt
 from ..fs_request import create_type_mismatch
 from ...security.tool_policy import shell_step_refusal
 from .prompt_builder import build_step_prompt
-from .evaluator import verify_step, sequence_has_verified_evidence, is_verifiable_domain
+from .evaluator import check_step, step_evidence, attempt_is_verified, is_verifiable_domain
 from ...action.executor import get_executor
 from ...action.context import ExecutionContext
 from ...core.state import get_state_machine, AgentState
@@ -184,10 +184,13 @@ class MicroPlanner:
                 # have just changed the current window, so refresh it first.
                 if context.current_window:
                     context.set_variable("current_window_title", context.current_window.title)
-                is_ok, reason = verify_step(current_step, result, context, action=action)
+                is_ok, reason, checked = check_step(current_step, result, context, action=action)
+                # 1a.6: what confirmed this step (tool verdict, step check, or nothing).
+                evidence = step_evidence(result, checked, reason) if (result.success and is_ok) else None
                 self._report_attempt(current_step, attempt, "executed", raw_call, tool_names, grammar_used,
                                      result_success=bool(result.success), verify_ok=bool(is_ok),
-                                     error=result.error, error_code=result.error_code)
+                                     error=result.error, error_code=result.error_code,
+                                     evidence=(evidence or {}).get("level"))
 
                 print(f"[MicroPlanner X-RAY] Result: success={result.success}, error={result.error}, method={result.method_used}")
                 print(f"[MicroPlanner X-RAY] Verify: ok={is_ok}, reason={reason}")
@@ -242,6 +245,7 @@ class MicroPlanner:
                         "step_domain": current_step.domain,                  #
                         "step_expected_output": current_step.expected_output, #
                         "foreground_window": (obs.foreground_window if obs else None) or "",
+                        "evidence": evidence,
                     })
                     emit(EventType.PLAN_STEP_COMPLETED, source="MicroPlanner",
                          action=tool_call.get("action", ""),
@@ -284,7 +288,7 @@ class MicroPlanner:
                         update_goal_stats(
                             matched_goal_id, success=False,
                             duration_ms=context.elapsed_time_ms() if hasattr(context, "elapsed_time_ms") else 0,
-                            verified=is_verifiable_domain(current_step.domain),
+                            verified=attempt_is_verified(step_results, failed=True),
                         )
                     except Exception as e:
                         print(f"[Memory] Failed to record replay failure stats: {e}")
@@ -380,8 +384,10 @@ class MicroPlanner:
             print(f"[ExecutionLogger] Failed to log execution: {e}")
 
         try:
-            verified = sequence_has_verified_evidence(step_results)
-            print(f"[Memory] Sequence has verified evidence: {verified}")
+            # 1a.6: admitted as verified only if every step was confirmed.
+            verified = attempt_is_verified(step_results, failed=False)
+            print(f"[Memory] Sequence has verified evidence: {verified} "
+                  f"(steps: {[(sr.get('evidence') or {}).get('level') for sr in step_results]})")
 
             matched_goal_id = context.get_variable("matched_goal_id")
             if matched_goal_id:

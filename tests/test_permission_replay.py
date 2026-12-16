@@ -266,11 +266,14 @@ def arm_tier1(mei, monkeypatch, target, heals):
                "parameters_json": json.dumps({"path": str(target), "confirm": True}),
                "step_description": "Delete old.txt", "step_domain": "file",
                "step_expected_output": "old.txt is gone"}]
+    # Tier 1 is opt-in since 1a.6, and memory is used only for a repeat of
+    # the stored command: this replay is both.
     candidate = {"id": "g1", "confidence": 0.99, "stability_score": 0.9,
-                 "verified_total_count": 3, "verified_reliability": 1.0}
+                 "verified_total_count": 3, "verified_reliability": 1.0, "raw_command": "delete old.txt"}
     pl = mei.pipeline
     monkeypatch.setattr(pl, "get_config", lambda: SimpleNamespace(
-        kuzu=SimpleNamespace(enable_graph_memory=True, bypass_confidence_threshold=0.8)))
+        kuzu=SimpleNamespace(enable_graph_memory=True, bypass_confidence_threshold=0.8,
+                             enable_tier1_replay=True)))
     monkeypatch.setattr(pl, "find_matching_goal", lambda text, threshold: candidate)
     monkeypatch.setattr(pl, "get_procedure", lambda gid: stored)
     monkeypatch.setattr(pl, "get_microplanner", lambda: SimpleNamespace(

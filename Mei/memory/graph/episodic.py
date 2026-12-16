@@ -41,7 +41,7 @@ def write_episode(
             created_at: $now,
             embedding: $embedding,
             stability_score: $stability_score,
-            verified_total_count: 1,
+            verified_total_count: $verified_total_count,
             verified_success_count: $verified_success_count
         })
         """
@@ -54,6 +54,9 @@ def write_episode(
             'now': now,
             'embedding': embedding,
             'stability_score': float(stability_score),
+            # 1a.6: the first attempt counts as a verified attempt only if it
+            # was verified (it used to be a literal 1 for every new goal).
+            'verified_total_count': 1 if verified else 0,
             'verified_success_count': 1 if verified else 0,
         })
         
