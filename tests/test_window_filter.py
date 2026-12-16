@@ -10,6 +10,7 @@ import importlib.util
 import sys
 import time
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,14 @@ def test_normal_top_level_windows_are_real(cls, title):
 def test_minimized_window_is_still_real():
     # A minimized window's rect is ~160x28; restore_window must still find it.
     assert wf.app_window_reject_reason(facts(style=0x14CF0000 | wf.WS_MINIMIZE, w=160, h=28)) is None
+
+
+def test_minimized_owned_window_is_still_real():
+    # An owned window (e.g. a WinForms form with Owner set) minimized to its
+    # 160x28 caption: only WS_MINIMIZE keeps it out of the tiny_owned rule.
+    minimized = facts(style=0x14CF0000 | wf.WS_MINIMIZE, w=160, h=28, owner=NOTEPAD)
+    assert wf.app_window_reject_reason(minimized) is None
+    assert wf.app_window_reject_reason(replace(minimized, style=0x14CF0000)) == "tiny_owned"
 
 
 def test_tool_and_noactivate_windows_are_not_real_unless_appwindow():
@@ -162,7 +171,9 @@ def load_windows(monkeypatch, desk):
     gui.IsWindowVisible = lambda h: f(h).visible
     gui.GetWindowText = lambda h: f(h).title
     gui.GetClassName = lambda h: f(h).class_name
-    gui.GetWindowLong = lambda h, i: f(h).style if i == -16 else f(h).exstyle
+    # Only the two indices windows.py must use; any other raises, like a bad
+    # index does in pywin32, and _read turns that into 0.
+    gui.GetWindowLong = lambda h, i: {con.GWL_STYLE: f(h).style, con.GWL_EXSTYLE: f(h).exstyle}[i]
     gui.GetWindowRect = lambda h: (0, 0, f(h).width, f(h).height)
     gui.GetWindow = desk.get_window
     gui.IsIconic = lambda h: bool(f(h).style & wf.WS_MINIMIZE)
@@ -221,6 +232,18 @@ def test_cloaked_windows_are_dropped(windows, desk):
     notepad_with_popups(desk, popups=0)
     desk.add(0x5000, 100, title="Search", cls="Windows.UI.Core.CoreWindow", cloaked=2)
     assert [w.hwnd for w in windows.WindowManager().get_all_windows()] == [NOTEPAD, 0x3000]
+
+
+def test_style_and_exstyle_reach_the_rules(windows, desk):
+    """_window_facts reads GWL_EXSTYLE (tool / no-activate windows go, unless
+    APPWINDOW) and GWL_STYLE (a minimized owned window stays)."""
+    notepad_with_popups(desk, popups=0)
+    desk.add(0x6000, 100, title="Tool palette", cls="ToolPalette", ex=wf.WS_EX_TOOLWINDOW)
+    desk.add(0x6001, 100, title="Toast", cls="ToastHost", ex=wf.WS_EX_NOACTIVATE)
+    desk.add(0x6002, 100, title="Pinned tool", cls="ToolPalette", ex=wf.WS_EX_TOOLWINDOW | wf.WS_EX_APPWINDOW)
+    desk.add(0x6003, 7704, title="Options", cls="WindowsForms10.Window.8.app.0.1",
+             style=0x14CF0000 | wf.WS_MINIMIZE, w=160, h=28, owner=NOTEPAD)
+    assert [w.hwnd for w in windows.WindowManager().get_all_windows()] == [NOTEPAD, 0x3000, 0x6002, 0x6003]
 
 
 def test_dwm_failure_never_hides_a_window(monkeypatch, desk):
