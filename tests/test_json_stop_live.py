@@ -6,9 +6,9 @@ of the JSON and that the text equals a full generation cut at that point.
 
 Opt-in, because it loads a model: set MEI_LIVE_TESTS=1. Mei must not be running
 (on Windows the model goes on the GPU).
-xLAM-2-1B is loaded the way Mei loads its planner (config.yaml llm:
-planner_gpu_layers, planner_context_length, threads), so on Windows it runs on
-the GPU. MEI_LIVE_CPU=1 runs it on the CPU with n_batch = n_ubatch = 16
+xLAM-2-1B is loaded with the Llama() arguments Mei's planner load passes
+(LLMEngine._llama_kwargs over the repo's config.yaml, Phase 1p), so on Windows
+it runs on the GPU. MEI_LIVE_CPU=1 runs it on the CPU with n_batch = n_ubatch = 16
 instead (MEI_LIVE_CPU_BATCH overrides 16): on the Windows CUDA build of
 llama-cpp-python 0.3.4, the CPU with the default batch (512) returned only
 "!!!!" (Windows test run 2026-11-28, F1), while n_batch=16 and the GPU both
@@ -63,16 +63,19 @@ def cpu_batch() -> int:
 
 
 def llama_kwargs() -> dict:
-    """Mirror of LLMEngine._load_model for the "planner" engine (engine.py
-    Llama(...) call), or the CPU variant. Keep in sync if _load_model gains
-    arguments (1p replaces this with a shared helper)."""
+    """The Llama() arguments LLMEngine._load_model passes for the "planner"
+    engine, from the same helper (LLMEngine._llama_kwargs), plus a fixed seed;
+    or the CPU variant. The repo's config.yaml is passed explicitly, never
+    get_config(), so the result does not depend on the working directory."""
     from Mei.core.config import Config
-    llm = Config.load(str(REPO / "config.yaml")).llm
-    path = Path(llm.planner_model_path)
+    from Mei.cognition.llm.engine import LLMEngine
+    cfg = Config.load(str(REPO / "config.yaml"))
+    path = Path(cfg.llm.planner_model_path)
     if not path.exists():   # config.yaml holds a Windows path; elsewhere use the repo copy
         path = MODEL
-    kw = dict(model_path=str(path), n_ctx=llm.planner_context_length, n_gpu_layers=llm.planner_gpu_layers,
-              n_threads=llm.threads, seed=7, verbose=False)
+    eng = LLMEngine(str(path), name="planner", config=cfg)
+    kw = eng._llama_kwargs(eng._context_options())
+    kw["seed"] = 7
     if CPU:
         batch = cpu_batch()
         kw.update(n_gpu_layers=0, n_batch=batch, n_ubatch=batch)
@@ -185,6 +188,24 @@ def test_live_setup_fails_without_the_model(monkeypatch):
     monkeypatch.setitem(globals(), "llama_kwargs", lambda: {"model_path": str(REPO / "models" / "no-such-model.gguf")})
     kind, message = outcome(live_model_args)
     assert kind == "fail" and "the model is missing" in message, (kind, message)
+
+
+def test_live_kwargs_are_the_planner_load_kwargs(monkeypatch):
+    """The live load uses exactly what Mei's planner load passes to Llama()
+    (one shared helper, Phase 1p), plus the seed, so it cannot drift."""
+    pytest.importorskip("llama_cpp")
+    import Mei.cognition.llm.engine as engine
+    from Mei.core.config import Config
+    monkeypatch.setitem(globals(), "CPU", False)
+    monkeypatch.setenv("MEI_LLM_VERBOSE", "1")   # a hand-made mirror hard-coded verbose=False
+    calls = []
+    monkeypatch.setattr(engine, "Llama", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(engine, "_ensure_gpu_exclusive", lambda name: None)
+    monkeypatch.setattr(engine, "emit", lambda *a, **kw: None)
+    kw = llama_kwargs()
+    planner = engine.LLMEngine(kw["model_path"], name="planner", config=Config.load(str(REPO / "config.yaml")))
+    assert planner._load_model()
+    assert kw == dict(calls[0], seed=7) and kw["verbose"] is True
 
 
 def test_cpu_batch_is_read_only_for_a_live_cpu_run(monkeypatch):

@@ -19,6 +19,14 @@ from .supervisor import run_task
 from .tasks import REPO_ROOT, TASKS
 
 
+def llm_env(environ=None) -> dict:
+    """Phi context options set in this shell (Phase 1p A/B: MEI_INTENT_*,
+    MEI_LLM_VERBOSE). The runner inherits them; the effective values are in
+    each run's LLM_LOADED event."""
+    env = os.environ if environ is None else environ
+    return {k: v for k, v in sorted(env.items()) if k.startswith("MEI_INTENT_") or k == "MEI_LLM_VERBOSE"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--task", required=True, choices=sorted(TASKS))
@@ -64,6 +72,9 @@ def main() -> None:
         # so record that rather than claiming Mei's default.
         "grammar_requested": args.grammar or (f"inherited:{os.environ['MEI_TOOL_GRAMMAR']}"
                                               if os.environ.get("MEI_TOOL_GRAMMAR") else "default"),
+        # Which Phase 1p arm this batch ran, so batches are not identified only
+        # by their --out folder name.
+        "llm_env": llm_env(),
         "call_metrics": summarize([r.call_scores for r in results]),
     }
     (args.out / f"{stamp}_{args.task}_summary.json").write_text(

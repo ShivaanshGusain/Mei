@@ -374,6 +374,15 @@ class LLMConfig:
     intent_context_length: int = 2048
     planner_gpu_layers: int = -1
     planner_context_length: int = 4096
+
+    # Phi (intent) llama.cpp context options. The defaults are llama.cpp's own
+    # (f16 KV cache, no flash attention, n_ubatch 512), i.e. today's behaviour.
+    # MEI_INTENT_CTX / MEI_INTENT_KV_TYPE / MEI_INTENT_FLASH_ATTN /
+    # MEI_INTENT_N_UBATCH override them per process (engine.intent_context_options).
+    intent_type_k: str = "f16"
+    intent_type_v: str = "f16"
+    intent_flash_attn: bool = False
+    intent_n_ubatch: int = 512
 @dataclass
 class ActionResult:
     success:bool
@@ -727,18 +736,9 @@ class Config:
             'knownapps': {
                 'app_dir_file': self.knownapps.app_dir_file
             },
-            'llm': {
-                'model_path': self.llm.model_path,
-                'context_length': self.llm.context_length,
-                'max_tokens': self.llm.max_tokens,
-                'temperature': self.llm.temperature,
-                'threads': self.llm.threads,
-                'gpu_layers': self.llm.gpu_layers,
-                'intent_model_path':self.llm.intent_model_path,
-                'planner_model_path': self.llm.planner_model_path,
-                'intent_gpu_layers': self.llm.intent_gpu_layers,
-                'planner_gpu_layers': self.llm.planner_gpu_layers
-            },
+            # Every LLMConfig field: the hand-written list dropped
+            # intent/planner_context_length and would drop the intent_* options.
+            'llm': asdict(self.llm),
             'system': {
                 'multi_monitor': self.system.multi_monitor,
                 'virtual_desktops': self.system.virtual_desktops,

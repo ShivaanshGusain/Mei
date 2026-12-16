@@ -26,14 +26,109 @@ import json
 import os
 
 
+# KV-cache element types Mei accepts for Phi: ggml_type ids for Llama(type_k=,
+# type_v=) (llama_cpp.GGML_TYPE_F16 = 1, GGML_TYPE_Q8_0 = 8 in 0.3.4). Literal
+# ints, not imports: tests/test_json_stream.py runs this module against a stub
+# llama_cpp that has no GGML_TYPE_* names.
+_KV_TYPES = {"f16": 1, "q8_0": 8}
+_BOOL_STRINGS = {"1": True, "true": True, "0": False, "false": False}
+
+
+def intent_context_options(llm_cfg, environ=None) -> Dict[str, Any]:
+    """Phi's llama.cpp context options: config.yaml (llm.intent_context_length,
+    intent_type_k, intent_type_v, intent_flash_attn, intent_n_ubatch),
+    overridden per process by MEI_INTENT_CTX, MEI_INTENT_KV_TYPE ("q8_0" = K
+    and V, "q8_0,f16" = K,V), MEI_INTENT_FLASH_ATTN (0/1) and
+    MEI_INTENT_N_UBATCH. The overrides are for A/B runs: they are read here, at
+    load time, and never written into config (Config.save cannot persist them).
+    An empty variable counts as unset.
+
+    Raises ValueError naming the bad setting: a mistyped A/B arm must fail the
+    load, not silently run the baseline (unlike grammar_mode(), which falls
+    back). n_ctx above 4096 is allowed but changes Phi's numerics (LongRoPE
+    factors past rope.scaling.original_context_length = 4096).
+    """
+    env = os.environ if environ is None else environ
+
+    def setting(var, cfg_key):
+        """(value, its name): the environment variable if set, else llm.<cfg_key>."""
+        raw = env.get(var)
+        if raw is not None and raw.strip():
+            return raw.strip().lower(), var
+        return getattr(llm_cfg, cfg_key), f"llm.{cfg_key}"
+
+    def as_int(value, name):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            try:
+                return int(value.strip())
+            except ValueError:
+                pass
+        raise ValueError(f"{name}={value!r} is not an integer")
+
+    def as_flag(value, name):
+        if isinstance(value, bool):
+            return value
+        key = str(value).strip().lower()
+        if key not in _BOOL_STRINGS:
+            raise ValueError(f"{name}={value!r}: use 0 or 1 (false or true)")
+        return _BOOL_STRINGS[key]
+
+    n_ctx, ctx_src = setting("MEI_INTENT_CTX", "intent_context_length")
+    n_ctx = as_int(n_ctx, ctx_src)
+    n_ubatch, ubatch_src = setting("MEI_INTENT_N_UBATCH", "intent_n_ubatch")
+    n_ubatch = as_int(n_ubatch, ubatch_src)
+    flash_attn, fa_src = setting("MEI_INTENT_FLASH_ATTN", "intent_flash_attn")
+    flash_attn = as_flag(flash_attn, fa_src)
+
+    kv_raw = (env.get("MEI_INTENT_KV_TYPE") or "").strip().lower()
+    if kv_raw:
+        parts = [x.strip() for x in kv_raw.split(",")]
+        if len(parts) == 1:
+            parts = parts * 2
+        if len(parts) != 2:
+            raise ValueError(f"MEI_INTENT_KV_TYPE={kv_raw!r}: use 'f16', 'q8_0' or '<k>,<v>'")
+        type_k, type_v, kv_src = parts[0], parts[1], "MEI_INTENT_KV_TYPE"
+    else:
+        type_k = str(llm_cfg.intent_type_k).strip().lower()
+        type_v = str(llm_cfg.intent_type_v).strip().lower()
+        kv_src = "llm.intent_type_k/intent_type_v"
+
+    for t in (type_k, type_v):
+        if t not in _KV_TYPES:
+            raise ValueError(f"{kv_src}: KV type {t!r} not supported; use one of {sorted(_KV_TYPES)}")
+    if type_v != "f16" and not flash_attn:
+        raise ValueError(f"{kv_src}: a quantized V cache ({type_v}) needs flash attention "
+                         "(llama.cpp: 'V cache quantization requires flash_attn'); "
+                         "set MEI_INTENT_FLASH_ATTN=1 or llm.intent_flash_attn: true")
+    if n_ctx < 512:
+        raise ValueError(f"{ctx_src}={n_ctx}: intent n_ctx must be at least 512 "
+                         "(the intent prompt alone is ~1,100 tokens)")
+    if not 1 <= n_ubatch <= 512:
+        raise ValueError(f"{ubatch_src}={n_ubatch}: intent n_ubatch must be 1..512 "
+                         "(Llama's n_batch is 512 and caps it)")
+    return {"n_ctx": n_ctx, "type_k": type_k, "type_v": type_v,
+            "flash_attn": flash_attn, "n_ubatch": n_ubatch}
+
+
+def _llama_context_kwargs(opts: Dict[str, Any]) -> Dict[str, Any]:
+    """Llama() keyword arguments for the context options above (only those given)."""
+    kw = {"n_ctx": opts["n_ctx"]}
+    if "type_k" in opts:
+        kw.update(type_k=_KV_TYPES[opts["type_k"]], type_v=_KV_TYPES[opts["type_v"]],
+                  flash_attn=opts["flash_attn"], n_ubatch=opts["n_ubatch"])
+    return kw
 
 
 class LLMEngine:
     
-    def __init__(self, model_path: str, name: str = 'default', **kwargs):
+    def __init__(self, model_path: str, name: str = 'default', config=None, **kwargs):
         self._name = name
         self._model_path = model_path
-        self.config = get_config()
+        # config: an explicit Config (tests/test_json_stop_live.py loads the
+        # repo's config.yaml); Mei itself uses the global one.
+        self.config = config if config is not None else get_config()
         self._model = None
         self._model_loaded = False
         self._load_lock = threading.Lock()
@@ -56,6 +151,26 @@ class LLMEngine:
         else:
             self._gpu_layers = self.config.llm.gpu_layers
     
+    def _context_options(self) -> Dict[str, Any]:
+        """This engine's llama.cpp context options. Only Phi ("intent") has
+        more than n_ctx; ValueError for a bad MEI_INTENT_* / llm.intent_* value."""
+        if self._name == "intent":
+            return intent_context_options(self.config.llm)
+        return {"n_ctx": self._context_length}
+
+    def _llama_kwargs(self, ctx_opts: Dict[str, Any]) -> Dict[str, Any]:
+        """Every keyword argument _load_model passes to Llama(). Shared with
+        tests/test_json_stop_live.py, so its live load cannot drift from Mei's."""
+        return dict(
+            model_path=self._model_path,
+            n_gpu_layers=self._gpu_layers,
+            n_threads=self._threads,
+            # MEI_LLM_VERBOSE=1: llama.cpp prints its buffer sizes, graph
+            # splits and per-call timings (experiments only; noisy).
+            verbose=os.environ.get("MEI_LLM_VERBOSE") == "1",
+            **_llama_context_kwargs(ctx_opts),
+        )
+
     def _load_model(self)->bool:
         if self._model_loaded:
             return True
@@ -64,24 +179,24 @@ class LLMEngine:
             if self._model_loaded:
                 return True
             try:
+                # Resolve the context options before swapping anything out, so
+                # a bad MEI_INTENT_* value fails without evicting the other model.
+                ctx_opts = self._context_options()
+
                 # Swap out any other GPU-resident model first
                 if self._gpu_layers != 0:
                     _ensure_gpu_exclusive(self._name)
 
-                print(f"Loading Model [{self._name}]: {self._model_path} (GPU Layers: {self._gpu_layers})")
+                print(f"Loading Model [{self._name}]: {self._model_path} (GPU Layers: {self._gpu_layers}, "
+                      + ", ".join(f"{k} {v}" for k, v in ctx_opts.items()) + ")")
                 emit(event_type=EventType.LLM_LOADING, source=f"LLMEngine_{self._name}")
 
-                self._model = Llama(
-                    model_path=self._model_path,
-                    n_ctx=self._context_length,
-                    n_gpu_layers=self._gpu_layers,
-                    n_threads=self._threads,
-                    verbose=False
-                )
+                self._model = Llama(**self._llama_kwargs(ctx_opts))
 
                 self._model_loaded = True
                 print(f"Model [{self._name}] Loaded Successfully")
-                emit(EventType.LLM_LOADED, source=f"LLMEngine_{self._name}")
+                emit(EventType.LLM_LOADED, source=f"LLMEngine_{self._name}",
+                     n_gpu_layers=self._gpu_layers, **ctx_opts)
                 return True
 
             except Exception as e:
