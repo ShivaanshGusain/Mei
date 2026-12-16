@@ -47,6 +47,16 @@ def validate_path_safe(path_str: str,
     
     return (True, None, path)
 
+def is_write_root(path) -> bool:
+    """True if path IS one of the allowed write roots (not something inside one).
+    validate_write_path accepts a root as inside itself, which is right for
+    creating things in it, not for moving it away (1a.3)."""
+    try:
+        resolved = Path(path).resolve()
+    except (ValueError, OSError):
+        resolved = Path(path)
+    return any(resolved == root for root in get_guardrails().rules.allowed_write_roots)
+
 def truncate_output(text: str, max_chars: int = None) -> Tuple[str, bool]:
     """Truncate text. Uses config limit if max_chars not specified."""
     if max_chars is None:
