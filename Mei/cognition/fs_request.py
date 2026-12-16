@@ -17,14 +17,25 @@ CREATE_TOOL_FOR_TYPE = {FOLDER: "create_folder", FILE: "create_file"}
 # the planner) so episodes stored in memory replay; read is_dir like the handler.
 LEGACY_CREATE_TOOL = "create_file_or_folder"
 
-_WORD = r"(?:sub-?)?folders?|(?:sub-?)?director(?:y|ies)|dir|file"
+_FOLDER_WORD = r"(?:sub-?)?folders?|(?:sub-?)?director(?:y|ies)|dir"
+_WORD = _FOLDER_WORD + r"|file"
+_VERB = r"creat\w*|make|makes|making|made|add|adds|added|adding|mkdir"
+_DET = r"the|my|your|our|their|his|her|its|a|an|this|that|these|those"
 _GAP = r"\W+(?:[\w'.-]+\W+){0,3}?"                     # up to 3 words in between
 _PATHLIKE = re.compile(r"\S*[\\/]\S*")                 # C:/x/folder/a.txt says nothing
 _NOISE = re.compile(r"\bfile\s+(?:explorer|manager)\b", re.I)
+# A folder word that only says WHERE ("in the Projects folder", "inside my
+# Documents directory", "to the project folder") is never the thing created.
+# Up to 3 name words; a determiner, and/or or a create verb ends the phrase, so
+# "In Desktop a folder named x" and "to create a folder" keep their folder.
+_LOCATION = re.compile(
+    r"\b(?:in|inside|into|within|under|to|onto|on|at|from|for|of)\s+(?:(?:" + _DET + r")\s+)?"
+    r"(?:(?!(?:" + _DET + r"|and|or|" + _VERB + r")\b)[\w'.-]+\s+){0,3}?"
+    r"(?:" + _FOLDER_WORD + r")\b", re.I)
 _CREATED = re.compile(r"\b(?:create|make|add)\b" + _GAP + r"(" + _WORD + r")\b", re.I)
 _ALSO = re.compile(r"(?:\band\b|\bor\b|\bplus\b|&)" + _GAP + r"(" + _WORD + r")\b", re.I)
 _ANY = re.compile(r"\b(" + _WORD + r")\b", re.I)
-_CREATION = re.compile(r"\b(?:creat\w*|make|makes|making|made|add|adds|added|adding|mkdir)\b", re.I)
+_CREATION = re.compile(r"\b(?:" + _VERB + r")\b", re.I)
 
 
 def _clean(text: str) -> str:
@@ -38,10 +49,11 @@ def _kind(word: str) -> str:
 def fs_type_in_text(text: Any) -> Optional[str]:
     """The thing right after a create verb ("create a new text file ...") wins;
     otherwise the only type the text mentions. Both coordinated ("a folder and a
-    file") or neither -> None."""
+    file") or neither -> None. Location phrases are dropped first, so
+    "Create notes.txt in the Projects folder" names no type (no gate)."""
     if not isinstance(text, str) or not text.strip():
         return None
-    t = _clean(text)
+    t = _LOCATION.sub(" ", _clean(text))
     m = _CREATED.search(t)
     if m:
         kind = _kind(m.group(1))

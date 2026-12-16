@@ -277,3 +277,19 @@ def test_off_target_counts_any_create_tool(misused):
                 step_description="Create a new folder named mei_harness_abc123", result_success=True),
     ], NEW_FOLDER)
     assert other["expected_tool_off_target"] == 0
+
+
+@pytest.mark.parametrize("is_dir,expected,effective", [(True, NEW_FOLDER, "create_folder"),
+                                                       (False, NEW_FILE, "create_file")])
+def test_legacy_create_step_is_found_by_the_tool_it_amounts_to(is_dir, expected, effective):
+    # A pre-1a.8 run whose step text lacks the step_hint: only naming the
+    # expected tool (through the legacy is_dir) finds the create step.
+    s = score_attempts([
+        attempt("executed", {"path": "Desktop"}, action="change_directory", step_id="s1",
+                step_description="Navigate to the User Desktop directory", result_success=True),
+        attempt("executed", {"path": TARGET, "is_dir": is_dir}, step_id="s2",
+                step_description="Create the new item on the Desktop", result_success=True),
+    ], expected)
+    assert s["target_step_found"] is True and s["attempts"] == 1
+    assert s["first_attempt"]["effective_action"] == effective
+    assert s["first_attempt"]["call_correct"] is True

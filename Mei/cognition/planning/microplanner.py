@@ -7,6 +7,7 @@ from ...core.events import emit, EventType
 from ...core.cancellation import get_cancellation_token
 from ..llm.engine import get_llm_engine
 from ..llm.tool_schema import NO_TOOL_ACTION, tool_call_system_prompt
+from ..fs_request import create_type_mismatch
 from .prompt_builder import build_step_prompt
 from .evaluator import verify_step, sequence_has_verified_evidence, is_verifiable_domain
 from ...action.executor import get_executor
@@ -135,6 +136,18 @@ class MicroPlanner:
                     print(f"[MicroPlanner X-RAY] Blocked off-menu action: {action}")
                     continue
 
+                # 1a.8: a create call of the wrong type (create_file on a step
+                # that asks for a folder, or the reverse) is refused before it
+                # touches the disk. If it ran, the wrong object would stay behind
+                # and the correct retry would then fail (exists_as_file).
+                mismatch = create_type_mismatch(current_step, action, parameters)
+                if mismatch:
+                    self._report_attempt(current_step, attempt, "blocked_type_mismatch", tool_call, tool_names, grammar_used)
+                    current_step.retry_count += 1
+                    context.set_variable("last_step_error", mismatch)
+                    print(f"[MicroPlanner X-RAY] Blocked create type mismatch: {mismatch}")
+                    continue
+
                 call_signature = (action, json.dumps(self._sanitize_data(parameters), sort_keys=True))
 
                 if call_signature == last_failed_call:
@@ -158,7 +171,7 @@ class MicroPlanner:
                 # have just changed the current window, so refresh it first.
                 if context.current_window:
                     context.set_variable("current_window_title", context.current_window.title)
-                is_ok, reason = verify_step(current_step, result, context)
+                is_ok, reason = verify_step(current_step, result, context, action=action)
                 self._report_attempt(current_step, attempt, "executed", raw_call, tool_names, grammar_used,
                                      result_success=bool(result.success), verify_ok=bool(is_ok),
                                      error=result.error)

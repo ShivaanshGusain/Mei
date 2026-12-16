@@ -65,6 +65,47 @@ def test_unclear_or_both_or_not_a_creation_is_none(text):
     assert requested_fs_type_in_text(text) is None
 
 
+@pytest.mark.parametrize("description,expected_output", [
+    ("Create notes.txt in the Projects folder", ""),
+    ("Create an empty README.md inside the docs folder", ""),
+    ("Add a .gitignore to the project folder", ""),
+    ("Create report.docx in my Documents directory", ""),
+    ("Create hello.py inside the src directory", ""),
+    ("Create a new document named notes.docx in the Documents folder", ""),
+    ("Create notes.txt in the Mei Harness Test folder", ""),
+    ("Create a.txt inside the new folder", ""),
+    ("Create notes.txt at the root of the project folder", ""),
+    ("Add a line to notes.txt in the Projects folder", ""),
+    ("Create notes.txt on the Desktop", "notes.txt is created in the Desktop folder"),
+    ("Create notes.txt on the Desktop", "notes.txt exists in the Desktop directory"),
+])
+def test_a_folder_word_that_only_names_the_location_is_no_type(description, expected_output):
+    # Review of 1a.8: these read as 'folder', so the gate blocked a correct
+    # create_file and pushed the planner into making a folder named notes.txt.
+    s = step(description, expected_output)
+    assert requested_fs_type(s) is None
+    for tool in ("create_file", "create_folder"):
+        assert create_type_mismatch(s, tool, {}) is None
+    assert create_type_mismatch(s, "create_file_or_folder", {"path": "x", "is_dir": False}) is None
+
+
+@pytest.mark.parametrize("description,expected_output,kind", [
+    ("Create a folder named logs for the log files", "", "folder"),
+    ("Create a folder in the Projects directory", "", "folder"),
+    ("Create a new folder named reports inside the Documents folder", "", "folder"),
+    ("Create a new subfolder in the folder", "", "folder"),
+    ("Create in the Documents folder a file named a.txt", "", "file"),
+    ("Use the terminal to create folder x", "", "folder"),
+    ("Add to the Desktop a folder named x", "", "folder"),
+    ("Create a file and save in the folder", "", "file"),     # the location is not a second thing
+    ("Create mei_x on the Desktop", "A new folder exists in the Desktop directory", "folder"),
+    ("Create mei_x", "In Desktop a folder named mei_x is created", "folder"),
+    ("Create notes.txt on the Desktop", "File notes.txt is created in the Desktop folder", "file"),
+])
+def test_location_phrases_do_not_hide_the_created_thing(description, expected_output, kind):
+    assert requested_fs_type(step(description, expected_output)) == kind
+
+
 def test_expected_output_is_only_a_fallback():
     assert requested_fs_type(step("Create mei_x on the Desktop", "Folder mei_x is created")) == "folder"
     assert requested_fs_type(step("Create a new file named a.txt", "Folder made")) == "file"

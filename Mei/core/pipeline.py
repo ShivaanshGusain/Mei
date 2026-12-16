@@ -10,9 +10,9 @@ from ..action.context import ExecutionContext
 from ..cognition.intent import get_intent_extractor
 from ..cognition.planning.microplanner import get_microplanner
 from ..cognition.planning.evaluator import verify_step
-from ..cognition.fs_request import LEGACY_CREATE_TOOL
+from ..cognition.fs_request import LEGACY_CREATE_TOOL, create_type_mismatch
 from ..perception.System.windows import WindowManager
-from .config import get_config
+from .config import get_config, ActionResult
 from .task import IntentSequence, StepExecutionStatus, IntentStep
 from .cancellation import get_cancellation_token
 from .state import get_state_machine, AgentState
@@ -156,8 +156,13 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
                         state.set_state(AgentState.IDLE)
                         return False
 
-                    result = executor.execute_single_action(tool_name, params, context)
-                    is_ok, reason = verify_step(intent_step, result, context)
+                    # 1a.8: a stored create call whose type contradicts its own
+                    # step text (a legacy is_dir guess, F5/F6) is refused before
+                    # it writes anything, and goes to heal like any failure.
+                    mismatch = create_type_mismatch(intent_step, tool_name, params)
+                    result = (ActionResult(success=False, error=mismatch, error_code="type_mismatch")
+                              if mismatch else executor.execute_single_action(tool_name, params, context))
+                    is_ok, reason = verify_step(intent_step, result, context, action=tool_name)
 
                     if result.success and is_ok:
                         succeeded.append((tool_name, params, result))
