@@ -178,7 +178,8 @@ WRITE_SCHEMA = {
     "path": {"type": "str", "required": True},
     "content": {"type": "str", "required": True},
     "mode": {"type": "str", "required": False, "default": "append",
-             "description": "write|append|overwrite"},
+             "enum": ["write", "append", "overwrite"],
+             "description": "append (default) adds to the end; write and overwrite replace the file"},
 }
 
 def write_validate(params):

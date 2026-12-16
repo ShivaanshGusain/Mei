@@ -56,13 +56,13 @@ class WaitHandler(ActionHandler):
         try:
             seconds = float(params['seconds'])
         except (ValueError, TypeError):
-            return (False, "Parameter 'seconds' must be a number'")
+            return (False, "Parameter 'seconds' must be a number")
         
         if seconds <=0:
             return (False, "Parameter 'seconds' must be positive")
         
         if seconds> MAX_WAIT_SECONDS:
-            return (False, f"Parameter 'seconds' cannto exceed {MAX_WAIT_SECONDS}")
+            return (False, f"Parameter 'seconds' cannot exceed {MAX_WAIT_SECONDS}")
         
         return (True, None)
     
@@ -285,12 +285,23 @@ class FindElementHandler(ActionHandler):
                 reason = "Element not in cache or stale"
             )
 """
+# Literal values: tests and lab scripts read this with ast, without importing
+# the module. The grammar can't enforce 0 < seconds <= MAX_WAIT_SECONDS (no
+# minimum/maximum in llama.cpp's converter), so WaitHandler.validate does.
+WAIT_SCHEMA = {
+    "seconds": {"type": "float", "required": True,
+                "description": "How long to pause, in seconds (more than 0, at most 30)"},
+    "reason":  {"type": "str", "required": False,
+                "description": "Why the pause is needed (only logged)"},
+}
+
 def register_utility_tools(executor:PlanExecutor) -> None:
     handler = WaitHandler()
     executor.register(
         name="wait",
         impl=handler.execute,
         domain="utility",
+        schema=WAIT_SCHEMA,
         validate_fn=handler.validate,
         supports_verification=False,
         cost=1,

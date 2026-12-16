@@ -60,17 +60,23 @@ def _is_required(spec: Dict[str, Any]) -> bool:
 
 def _param_schema(spec: Dict[str, Any]) -> Dict[str, Any]:
     t = str(spec.get("type", "str")).strip()
-    if t in _TYPE_MAP:
-        return {"type": _TYPE_MAP[t]}
     if t.lower().startswith("list"):
         inner = t[t.find("[") + 1:t.rfind("]")].strip() if "[" in t else "str"
         return {"type": "array", "items": {"type": _TYPE_MAP.get(inner, "string")}}
-    return {"type": "string"}
+    out: Dict[str, Any] = {"type": _TYPE_MAP.get(t, "string")}
+    if spec.get("enum"):
+        # llama.cpp's converter turns an enum into literal alternatives, so the
+        # grammar admits exactly these values (it ignores the "type" next to it).
+        out["enum"] = list(spec["enum"])
+    return out
 
 
 def tool_parameters_schema(tool_name: str, schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    if not schema:
+    if schema is None:
+        # Unknown tool: nothing to constrain.
         return {"type": "object"}
+    # An empty dict is a tool that takes no parameters: the loop below yields
+    # no properties and additionalProperties False, so only {} is allowed.
     properties: Dict[str, Any] = {}
     required = []
     forced = FORCE_EXPLICIT.get(tool_name, ())

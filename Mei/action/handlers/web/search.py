@@ -22,8 +22,10 @@ _SEARCH_TEMPLATES = {
 
 WEB_SEARCH_SCHEMA = {
     "query": {"type": "str", "required": True, "description": "The search text"},
-    "site": {"type": "str", "required": False, "default": "google",
-             "description": "Which site to search: " + ", ".join(_SEARCH_TEMPLATES)},
+    "site": {"type": "str", "required": False, "default": "google", "enum": list(_SEARCH_TEMPLATES),
+             "description": "Which site to search (default google): " + ", ".join(_SEARCH_TEMPLATES)},
+    "new_tab": {"type": "bool", "required": False, "default": False,
+                "description": "Open the results in a new tab"},
 }
 
 

@@ -786,11 +786,12 @@ def press_key_execute(params: Dict[str, Any], context: ExecutionContext) -> Acti
 """
 
 TYPE_TEXT_SCHEMA = {
-    "text": {"type": "str", "requried": True, "description": "text that has to be typed"},
+    # use_clipboard is still read by type_text_execute (replays, name_only) but
+    # is not offered to the model: TOOL_DETAIL doesn't show it.
+    "text": {"type": "str", "required": True, "description": "text that has to be typed"},
     "element_query": {"type": "str" , "required": False, "description": "find element first"},
     "clear_first" : {"type": "bool", "required": False, "description": "Clear the content first"},
-    "interval" : {"type": "float", "required": False, "description": "Typing speed"},
-    "use_clipboard" : {"type": "bool", "required": False, "description": "Use the text stored in the clipboard"}
+    "interval" : {"type": "float", "required": False, "description": "Seconds between keystrokes (default 0.02)"},
 }
 
 HOTKEY_SCHEMA = {
@@ -800,17 +801,18 @@ HOTKEY_SCHEMA = {
 }
 
 CLICK_SCHEMA = {
-    "query": {"type": "str", "requried": False, "description": "for element name/label"},
+    "query": {"type": "str", "required": False, "description": "for element name/label"},
     "x"    : {"type": "int", "required": False, "description": "for x_coordinate"},
     "y"    : {"type": "int", "required": False, "description": "for y_coordinate"},
-    "click_type": {"type": "str", "required" : False, "Description": "left, right, middle, double click"}
+    "click_type": {"type": "str", "required" : False, "enum": ["left", "right", "double"],
+                   "description": "left (default), right or double click"}
 }
 
 SCROLL_SCHEMA = {
-    "direction": {"type": "str", "required": True, "description": "scroll direction up or down"},
-    "amount"   : {"type": "int", "required": False,"desctiption": "scroll amount"},
+    "direction": {"type": "str", "required": True, "enum": ["up", "down"], "description": "scroll direction up or down"},
+    "amount"   : {"type": "int", "required": False,"description": "scroll amount in wheel clicks (default 3)"},
     "x"        : {"type": "int", "required": False,"description": "scroll to specific position"},
-    "y"        : {"type": "int", "requried": False,"description": "scroll to specific position"}
+    "y"        : {"type": "int", "required": False,"description": "scroll to specific position"}
 }
 def register_input_tools(executor: PlanExecutor):
     executor.register(

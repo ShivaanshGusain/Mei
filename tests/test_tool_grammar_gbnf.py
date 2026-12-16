@@ -95,12 +95,20 @@ SCHEMAS = {
     "create_folder": {"path": {"type": "str", "required": True}},
     "create_file": {"path": {"type": "str", "required": True},
                     "content": {"type": "str", "required": False, "default": ""}},
+    # The pre-1a.11 all-optional window shape (terminate_app and click are
+    # still all-optional); it covers the optional-argument-alone regression.
     "focus_window": {"query": {"type": "str", "required": False},
                      "title": {"type": "str", "required": False},
                      "hwnd": {"type": "int", "required": False}},
     "hotkey": {"keys": {"type": "List[str]", "required": True},
                "hold_time": {"type": "float", "required": False}},
-    "wait": {},
+    # 1a.11: same shapes as utility.WAIT_SCHEMA, state.GET_CWD_SCHEMA and
+    # input.SCROLL_SCHEMA (tests/test_tool_schemas_complete.py pins those).
+    "wait": {"seconds": {"type": "float", "required": True},
+             "reason": {"type": "str", "required": False}},
+    "get_cwd": {},
+    "scroll": {"direction": {"type": "str", "required": True, "enum": ["up", "down"]},
+               "amount": {"type": "int", "required": False}},
 }
 GRAMMAR = build_tool_call_schema(list(SCHEMAS), SCHEMAS, mode="per_tool")
 
@@ -134,6 +142,24 @@ def test_extra_keys_and_off_menu_rejected():
 def test_no_tool_branch():
     assert admits(GRAMMAR, call("no_tool", reason="nothing fits"))
     assert not admits(GRAMMAR, call("no_tool"))
+
+
+def test_wait_needs_seconds_and_rejects_guessed_keys():
+    # wait used to have no schema, so the grammar admitted any object.
+    assert admits(GRAMMAR, call("wait", seconds=2))
+    assert admits(GRAMMAR, call("wait", seconds=1.5, reason="let Notepad open"))
+    assert not admits(GRAMMAR, call("wait"))
+    assert not admits(GRAMMAR, call("wait", timeout_ms=5000))
+    assert not admits(GRAMMAR, call("wait", seconds="3"))
+
+
+def test_no_parameter_tool_and_enum():
+    assert admits(GRAMMAR, call("get_cwd"))
+    assert not admits(GRAMMAR, call("get_cwd", path="C:/x"))
+    assert admits(GRAMMAR, call("scroll", direction="down"))
+    assert admits(GRAMMAR, call("scroll", direction="up", amount=5))
+    assert not admits(GRAMMAR, call("scroll", direction="sideways"))
+    assert not admits(GRAMMAR, call("scroll", direction="Down"))
 
 
 def test_split_create_tools_grammar():

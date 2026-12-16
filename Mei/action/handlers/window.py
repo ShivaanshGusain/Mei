@@ -971,44 +971,44 @@ VERIFY_WINDOW_SCHEMA = {
     "timeout"   : {"type": "float", "required": False, "description": "seconds to wait for the window to open"}
 }
 FOCUS_WINDOW_SCHEMA = {
-    # All optional: _resolve_window takes query/title or hwnd, and some tools
-    # fall back to the current window. Requiring hwnd made the grammar force
-    # the model to invent a window handle.
-    "query"     : {"type": 'str', 'required': False, 'description': 'title (or part of it) of the window'},
-    "title"     : {"type": 'str', 'required': False, 'description': 'title of the window'},
-    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window'}
+    # query required, hwnd optional: every *_validate rejects a call with
+    # neither, so the old all-optional {} only ever failed, and requiring hwnd
+    # made the model invent one. title/app_name are still accepted at runtime
+    # (Tier-1 replays) but are not offered to the model.
+    "query"     : {"type": 'str', 'required': True, 'description': 'title (or part of it) of the window'},
+    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window, only if a previous step returned it'}
 }
 MINIMIZE_WINDOW_SCHEMA = {
-    # All optional: _resolve_window takes query/title or hwnd, and some tools
-    # fall back to the current window. Requiring hwnd made the grammar force
-    # the model to invent a window handle.
-    "query"     : {"type": 'str', 'required': False, 'description': 'title (or part of it) of the window'},
-    "title"     : {"type": 'str', 'required': False, 'description': 'title of the window'},
-    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window'}
+    # query required, hwnd optional: every *_validate rejects a call with
+    # neither, so the old all-optional {} only ever failed, and requiring hwnd
+    # made the model invent one. title/app_name are still accepted at runtime
+    # (Tier-1 replays) but are not offered to the model.
+    "query"     : {"type": 'str', 'required': True, 'description': 'title (or part of it) of the window'},
+    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window, only if a previous step returned it'}
 } 
 MAXIMIZE_WINDOW_SCHEMA = {
-    # All optional: _resolve_window takes query/title or hwnd, and some tools
-    # fall back to the current window. Requiring hwnd made the grammar force
-    # the model to invent a window handle.
-    "query"     : {"type": 'str', 'required': False, 'description': 'title (or part of it) of the window'},
-    "title"     : {"type": 'str', 'required': False, 'description': 'title of the window'},
-    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window'}
+    # query required, hwnd optional: every *_validate rejects a call with
+    # neither, so the old all-optional {} only ever failed, and requiring hwnd
+    # made the model invent one. title/app_name are still accepted at runtime
+    # (Tier-1 replays) but are not offered to the model.
+    "query"     : {"type": 'str', 'required': True, 'description': 'title (or part of it) of the window'},
+    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window, only if a previous step returned it'}
 } 
 RESTORE_WINDOW_SCHEMA = {
-    # All optional: _resolve_window takes query/title or hwnd, and some tools
-    # fall back to the current window. Requiring hwnd made the grammar force
-    # the model to invent a window handle.
-    "query"     : {"type": 'str', 'required': False, 'description': 'title (or part of it) of the window'},
-    "title"     : {"type": 'str', 'required': False, 'description': 'title of the window'},
-    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window'}
+    # query required, hwnd optional: every *_validate rejects a call with
+    # neither, so the old all-optional {} only ever failed, and requiring hwnd
+    # made the model invent one. title/app_name are still accepted at runtime
+    # (Tier-1 replays) but are not offered to the model.
+    "query"     : {"type": 'str', 'required': True, 'description': 'title (or part of it) of the window'},
+    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window, only if a previous step returned it'}
 } 
 CLOSE_WINDOW_SCHEMA = {
-    # All optional: _resolve_window takes query/title or hwnd, and some tools
-    # fall back to the current window. Requiring hwnd made the grammar force
-    # the model to invent a window handle.
-    "query"     : {"type": 'str', 'required': False, 'description': 'title (or part of it) of the window'},
-    "title"     : {"type": 'str', 'required': False, 'description': 'title of the window'},
-    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window'}
+    # query required, hwnd optional: every *_validate rejects a call with
+    # neither, so the old all-optional {} only ever failed, and requiring hwnd
+    # made the model invent one. title/app_name are still accepted at runtime
+    # (Tier-1 replays) but are not offered to the model.
+    "query"     : {"type": 'str', 'required': True, 'description': 'title (or part of it) of the window'},
+    'hwnd'      : {'type': 'int', 'required': False, 'description': 'hwnd of the window, only if a previous step returned it'}
 } 
 FIND_ELEMENT_SCHEMA = {
     "query"       : {"type": "str", "required": True, "description": "name of the elemnt"},

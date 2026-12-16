@@ -8,7 +8,7 @@ from .session import get_browser_manager
 
 
 WEB_SCROLL_SCHEMA = {
-    "direction": {"type": "str", "required": True,
+    "direction": {"type": "str", "required": True, "enum": ["up", "down"],
                   "description": "up|down"},
     "amount": {"type": "int", "required": False, "default": 800,
                "description": "Pixels to scroll"},

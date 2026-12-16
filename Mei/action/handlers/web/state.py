@@ -14,6 +14,7 @@ from .interact import _resolve_locator
 
 WEB_GET_STATE_SCHEMA = {
     "extract_type": {"type": "str", "required": False, "default": "text",
+                     "enum": ["text", "html", "links", "inputs", "structured"],
                      "description": "text|html|links|inputs|structured"},
 }
 
@@ -184,8 +185,10 @@ WEB_WAIT_FOR_SCHEMA = {
     "selector": {"type": "str", "required": True,
                  "description": "Element to wait for"},
     "selector_type": {"type": "str", "required": False, "default": "text",
+                      "enum": ["text", "role", "placeholder", "label", "css", "xpath", "testid"],
                       "description": "text|role|placeholder|label|css|xpath|testid"},
     "state": {"type": "str", "required": False, "default": "visible",
+              "enum": ["visible", "hidden", "attached", "detached"],
               "description": "visible|hidden|attached|detached"},
     "timeout_ms": {"type": "int", "required": False, "default": 5000,
                    "description": "Max wait time in milliseconds"},

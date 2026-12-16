@@ -447,9 +447,10 @@ class LaunchAppHandler(ActionHandler):
                 )        
 """      
 LAUNCH_APP_SCHEMA = {
+    # wait_for_window / focus_if_running are still read by launch_app_execute
+    # (default True) but are not offered to the model: TOOL_DETAIL doesn't show
+    # them, and turning either off only breaks later steps.
     "app_name":      {"type": "str", "required": True, "description": "Name of the application to launch"},
-    "wait_for_window": {"type": "bool", "required": False, "default": True},
-    "focus_if_running": {"type": "bool", "required": False, "default": True},
 }
 
 TERMINATE_APP_SCHEMA = {

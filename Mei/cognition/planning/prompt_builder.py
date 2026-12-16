@@ -77,23 +77,23 @@ TOOL_DETAIL = {
         '  Wait for a window to appear (use after launching apps).'
     ),
     "focus_window": (
-        'focus_window(query: str | hwnd: int)\n'
+        'focus_window(query: str, hwnd?: int)\n'
         '  Bring a window to the foreground.'
     ),
     "minimize_window": (
-        'minimize_window(query?: str | hwnd?: int)\n'
-        '  Minimize a window. Empty = current window.'
+        'minimize_window(query: str, hwnd?: int)\n'
+        '  Minimize a window.'
     ),
     "maximize_window": (
-        'maximize_window(query?: str | hwnd?: int)\n'
+        'maximize_window(query: str, hwnd?: int)\n'
         '  Maximize a window.'
     ),
     "restore_window": (
-        'restore_window(query?: str | hwnd?: int)\n'
+        'restore_window(query: str, hwnd?: int)\n'
         '  Restore a minimized/maximized window.'
     ),
     "close_window": (
-        'close_window(query?: str | hwnd?: int)\n'
+        'close_window(query: str, hwnd?: int)\n'
         '  Close a window.'
     ),
     "find_element": (
@@ -121,7 +121,7 @@ TOOL_DETAIL = {
         '  Navigate to a URL in the browser via Playwright. Requires CDP on port 9222.'
     ),
     "web_search": (
-        'web_search(query: str, site?: str)\n'
+        'web_search(query: str, site?: str, new_tab?: bool)\n'
         '  Search a website for a query in the browser (default site: google). '
         'Known sites: youtube, google, bing, duckduckgo, amazon, wikipedia, github. '
         'Use this instead of search_files for anything web-related.'
@@ -139,7 +139,7 @@ TOOL_DETAIL = {
         '  Get current page content, links, or inputs.'
     ),
     "web_wait_for": (
-        'web_wait_for(selector: str, selector_type?: str, state?: "visible"|"hidden", timeout_ms?: int)\n'
+        'web_wait_for(selector: str, selector_type?: str, state?: "visible"|"hidden"|"attached"|"detached", timeout_ms?: int)\n'
         '  Wait for a web element to reach a state.'
     ),
     "web_scroll": (
@@ -222,7 +222,7 @@ TOOL_DETAIL = {
     ),
     "wait": (
         'wait(seconds: float, reason?: str)\n'
-        '  Pause execution. Use after launching apps before interacting.'
+        '  Pause execution for seconds (more than 0, at most 30). Use after launching apps before interacting.'
     ),
 }
 

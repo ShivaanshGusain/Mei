@@ -41,11 +41,15 @@ def _resolve_locator(page: Page, selector: str, selector_type: str = "text")-> L
         return page.get_by_text(selector, exact=False)
 
 """——————————WEB CLICK——————————"""
+# selector_type enums list the types _resolve_locator understands (anything
+# else silently falls back to text). Kept literal so the schemas can be read
+# with ast; tests/test_tool_schemas_complete.py checks them against it.
 WEB_CLICK_SCHEMA = {
     "selector": {"type": "str", "required": True,
                  "description": "Element to click (text, CSS, etc.)"},
     "selector_type": {"type": "str", "required": False,
                       "default": "text",
+                      "enum": ["text", "role", "placeholder", "label", "css", "xpath", "testid"],
                       "description": "text|role|placeholder|label|css|xpath|testid"},
 }
 
@@ -111,6 +115,7 @@ WEB_TYPE_SCHEMA = {
                  "description": "Input element to type into"},
     "selector_type": {"type": "str", "required": False,
                       "default": "text",
+                      "enum": ["text", "role", "placeholder", "label", "css", "xpath", "testid"],
                       "description": "text|role|placeholder|label|css|xpath|testid"},
     "text": {"type": "str", "required": True,
              "description": "Text to type"},

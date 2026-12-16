@@ -16,7 +16,12 @@ CREATE = {"path": {"type": "str", "required": True},
           "content": {"type": "str", "required": False, "default": ""}}
 TYPE_TEXT = {"text": {"type": "str", "requried": True}, "interval": {"type": "float", "required": False}}
 HOTKEY = {"keys": {"type": "List[str]", "required": True}}
-SCHEMAS = {"create_file_or_folder": CREATE, "type_text": TYPE_TEXT, "hotkey": HOTKEY, "wait": {}}
+# Same shapes as utility.WAIT_SCHEMA, input.SCROLL_SCHEMA and state.GET_CWD_SCHEMA.
+WAIT = {"seconds": {"type": "float", "required": True}, "reason": {"type": "str", "required": False}}
+SCROLL = {"direction": {"type": "str", "required": True, "enum": ["up", "down"]},
+          "amount": {"type": "int", "required": False}}
+SCHEMAS = {"create_file_or_folder": CREATE, "type_text": TYPE_TEXT, "hotkey": HOTKEY, "wait": WAIT,
+           "scroll": SCROLL, "get_cwd": {}}
 
 _PY = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
        "object": dict, "array": list}
@@ -67,9 +72,34 @@ def test_per_tool_rejects_off_menu_and_accepts_no_tool():
     assert not accepts(schema, {"action": NO_TOOL_ACTION, "parameters": {}})
 
 
-def test_tool_without_schema_keeps_free_parameters():
-    assert tool_parameters_schema("wait", {}) == {"type": "object"}
-    assert tool_parameters_schema("wait", None) == {"type": "object"}
+def test_empty_schema_means_no_parameters_and_none_means_unknown():
+    # 1a.11: {} used to become a free-form object, so get_cwd/get_system_info
+    # (and wait, which had no schema) let the model send any arguments.
+    params = tool_parameters_schema("get_cwd", {})
+    assert params == {"type": "object", "properties": {}, "additionalProperties": False}
+    assert accepts(params, {})
+    assert not accepts(params, {"path": "C:/x"})
+    schema = build_tool_call_schema(["get_cwd"], SCHEMAS, mode="per_tool")
+    assert accepts(schema, {"action": "get_cwd", "parameters": {}})
+    assert not accepts(schema, {"action": "get_cwd", "parameters": {"path": "C:/x"}})
+    # No schema at all (a tool the caller knows nothing about): unconstrained.
+    assert tool_parameters_schema("unknown", None) == {"type": "object"}
+
+
+def test_wait_schema_requires_seconds():
+    schema = build_tool_call_schema(["wait"], SCHEMAS, mode="per_tool")
+    assert accepts(schema, {"action": "wait", "parameters": {"seconds": 2}})
+    assert accepts(schema, {"action": "wait", "parameters": {"seconds": 1.5, "reason": "let Notepad open"}})
+    assert not accepts(schema, {"action": "wait", "parameters": {}})
+    assert not accepts(schema, {"action": "wait", "parameters": {"timeout_ms": 5000}})
+
+
+def test_enum_constrains_values():
+    params = tool_parameters_schema("scroll", SCROLL)
+    assert params["properties"]["direction"] == {"type": "string", "enum": ["up", "down"]}
+    assert params["properties"]["amount"] == {"type": "integer"}
+    assert accepts(params, {"direction": "up"})
+    assert not accepts(params, {"direction": "left"})
 
 
 def test_misspelled_requried_still_counts_as_required():
