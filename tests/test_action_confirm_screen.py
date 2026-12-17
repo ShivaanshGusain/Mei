@@ -10,6 +10,11 @@ The flow tests run MeiTUI's own permission-gate methods (the confirmer wiring,
 the request/close message handlers, on_unmount and the key bindings) in a small
 host App, without the agent bootstrap, with a real BlockingConfirmer waiting on
 a worker thread as the executor does.
+
+Phase 1a-f3 (F7): a mouse click on "Allow once" counts only after the dialog
+has been shown, with the app focused, for ActionConfirmScreen.ARM_DELAY_S
+(1 s) - again after an AppFocus/AppBlur and after the dialog is shown again.
+Keys and Deny work at once.
 """
 import asyncio
 import queue
@@ -20,6 +25,7 @@ import pytest
 
 pytest.importorskip("textual")
 
+from textual import events  # noqa: E402
 from textual.app import App  # noqa: E402
 from textual.screen import ModalScreen  # noqa: E402
 from textual.widgets import Button, Static  # noqa: E402
@@ -110,6 +116,9 @@ def make_host():
         on_confirm_action_request = MeiTUI.on_confirm_action_request
         on_confirm_action_close = MeiTUI.on_confirm_action_close
         on_unmount = MeiTUI.on_unmount
+        on_app_focus = MeiTUI.on_app_focus
+        on_app_blur = MeiTUI.on_app_blur
+        _disarm_action_confirms = MeiTUI._disarm_action_confirms
 
         def __init__(self) -> None:
             super().__init__()
@@ -256,3 +265,217 @@ def test_ctrl_q_under_the_dialog_quits_and_refuses(tmp_path):
     assert not waiting and out[0].error_code == perm.NEEDS_CONFIRMATION, (
         "quitting ends the wait (on_unmount closes the confirmer) and the call is refused")
     assert target.exists()
+
+
+# ── Phase 1a-f3: a click on "Allow once" must be deliberate ─────────────────
+
+def run_with_dialog(script):
+    """One dialog up in a host with MeiTUI's AppFocus/AppBlur handlers; runs
+    `await script(pilot, app, dialog)`. Returns (dismiss results, its return)."""
+    from Mei.cli.tui import ActionConfirmScreen, MeiTUI
+    results = []
+
+    class Host(App):
+        on_app_focus = MeiTUI.on_app_focus
+        on_app_blur = MeiTUI.on_app_blur
+        _disarm_action_confirms = MeiTUI._disarm_action_confirms
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._action_confirms = {}
+
+        def on_mount(self) -> None:
+            screen = ActionConfirmScreen(request())
+            self._action_confirms["r1"] = screen
+            self.push_screen(screen, results.append)
+
+    app = Host()
+
+    async def run():
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            return await script(pilot, app, app.screen)
+
+    out = asyncio.run(run())
+    return results, out
+
+
+async def click_allow(pilot, app, dialog):
+    """Click "Allow once"; True if the dialog is still up afterwards."""
+    await pilot.click("#allow")
+    await pilot.pause()
+    return app.screen is dialog
+
+
+def armed(dialog):
+    return lambda: dialog.pointer_armed
+
+
+def test_the_arm_delay_is_one_second():
+    from Mei.cli.tui import ActionConfirmScreen
+    assert ActionConfirmScreen.ARM_DELAY_S == 1.0
+
+
+def test_a_click_right_after_the_dialog_opens_is_ignored(monkeypatch):
+    import Mei.cli.tui as tui
+    printed = []   # headless Textual sends UI-thread prints to sys.__stdout__ (not capsys)
+    monkeypatch.setattr(tui, "print", lambda *a, **kw: printed.append(" ".join(map(str, a))), raising=False)
+
+    async def script(pilot, app, dialog):
+        before = dialog.pointer_armed
+        still_up = await click_allow(pilot, app, dialog)
+        focused = app.focused.id if app.focused else None
+        await pilot.press("enter")          # focus stayed on Deny, so Enter denies
+        await pilot.pause()
+        return before, still_up, focused
+
+    results, (before, still_up, focused) = run_with_dialog(script)
+    assert before is False and still_up, "the early click did not approve"
+    assert focused == "deny", "the ignored click did not move focus to Allow (Enter would approve)"
+    assert results == [False]
+    assert any("Ignored a click on 'Allow once'" in line for line in printed), printed
+
+
+def test_a_click_after_arming_approves():
+    async def script(pilot, app, dialog):
+        assert await until(pilot, armed(dialog), seconds=3)
+        return await click_allow(pilot, app, dialog)
+
+    results, still_up = run_with_dialog(script)
+    assert still_up is False and results == [True]
+
+
+def test_keys_choose_at_once():
+    async def script(pilot, app, dialog):
+        before = dialog.pointer_armed
+        await pilot.press("tab", "enter")   # a deliberate move to Allow
+        await pilot.pause()
+        return before
+
+    results, before = run_with_dialog(script)
+    assert before is False and results == [True]
+
+
+def test_a_deny_click_is_never_delayed():
+    async def script(pilot, app, dialog):
+        before = dialog.pointer_armed
+        await pilot.click("#deny")
+        await pilot.pause()
+        return before
+
+    results, before = run_with_dialog(script)
+    assert before is False and results == [False]
+
+
+def test_app_focus_disarms_again():
+    """AppFocus while app_focus is already True (no AppBlur came first): only
+    MeiTUI.on_app_focus reaches the dialog."""
+    async def script(pilot, app, dialog):
+        assert await until(pilot, armed(dialog), seconds=3)
+        app.post_message(events.AppFocus())
+        await pilot.pause()
+        disarmed = not dialog.pointer_armed
+        still_up = await click_allow(pilot, app, dialog)
+        assert await until(pilot, armed(dialog), seconds=3)
+        return disarmed, still_up, await click_allow(pilot, app, dialog)
+
+    results, (disarmed, still_up, after) = run_with_dialog(script)
+    assert disarmed and still_up and after is False and results == [True]
+
+
+def test_no_arming_while_the_app_is_unfocused():
+    async def script(pilot, app, dialog):
+        assert await until(pilot, armed(dialog), seconds=3)
+        app.post_message(events.AppBlur())          # e.g. Explorer came to the front
+        assert await until(pilot, lambda: app.app_focus is False)
+        await pilot.pause(dialog.ARM_DELAY_S + 0.5)
+        blurred = dialog.pointer_armed
+        app.post_message(events.AppFocus())
+        await pilot.pause()
+        refocused = dialog.pointer_armed
+        still_up = await click_allow(pilot, app, dialog)
+        assert await until(pilot, armed(dialog), seconds=3)
+        return blurred, refocused, still_up, await click_allow(pilot, app, dialog)
+
+    results, (blurred, refocused, still_up, after) = run_with_dialog(script)
+    assert blurred is False and refocused is False and still_up
+    assert after is False and results == [True]
+
+
+def test_the_click_that_brings_the_app_back_is_ignored():
+    """F7: the terminal was in the background; the click into it lands on
+    Allow. It arrives through App.on_event (pilot.click skips that), which
+    sets app_focus on the mouse-down while unfocused (textual/app.py:4067) -
+    with no AppFocus before it."""
+    from textual.pilot import _get_mouse_message_arguments
+
+    async def script(pilot, app, dialog):
+        assert await until(pilot, armed(dialog), seconds=3)
+        app.post_message(events.AppBlur())
+        assert await until(pilot, lambda: app.app_focus is False)
+        await pilot.pause(dialog.ARM_DELAY_S + 0.5)     # in the background for a while
+        assert not dialog.pointer_armed
+        kw = _get_mouse_message_arguments(dialog.query_one("#allow"), button=1)
+        app.post_message(events.MouseDown(**kw))
+        app.post_message(events.MouseUp(**kw))
+        await pilot.pause(0.2)
+        state = (app.app_focus, app.screen is dialog, app.focused.id if app.focused else None)
+        assert await until(pilot, armed(dialog), seconds=3), "armed again once the app has focus"
+        return state, await click_allow(pilot, app, dialog)
+
+    results, (state, after) = run_with_dialog(script)
+    assert state == (True, True, "deny"), "refocused, dialog still up, focus not moved to Allow"
+    assert after is False and results == [True]
+
+
+def test_a_press_that_began_before_arming_does_not_count():
+    """Mouse-down while disarmed, release after arming: not a deliberate click."""
+    from textual.pilot import _get_mouse_message_arguments
+
+    async def script(pilot, app, dialog):
+        await pilot.mouse_down("#allow")
+        assert await until(pilot, armed(dialog), seconds=3)
+        kw = _get_mouse_message_arguments(dialog.query_one("#allow"), button=1)
+        dialog._forward_event(events.MouseUp(**kw))
+        dialog._forward_event(events.Click(**kw, chain=1))
+        await pilot.pause(0.2)
+        return app.screen is dialog, await click_allow(pilot, app, dialog)
+
+    results, (still_up, after) = run_with_dialog(script)
+    assert still_up and after is False and results == [True]
+
+
+def test_showing_the_dialog_again_disarms_it():
+    async def script(pilot, app, dialog):
+        assert await until(pilot, armed(dialog), seconds=3)
+        app.push_screen(Other())
+        await pilot.pause()
+        app.pop_screen()
+        await pilot.pause()
+        resumed = (app.screen is dialog, dialog.pointer_armed)
+        still_up = await click_allow(pilot, app, dialog)
+        assert await until(pilot, armed(dialog), seconds=3)
+        return resumed, still_up, await click_allow(pilot, app, dialog)
+
+    results, (resumed, still_up, after) = run_with_dialog(script)
+    assert resumed == (True, False) and still_up
+    assert after is False and results == [True]
+
+
+def test_an_early_click_does_not_answer_the_waiting_worker():
+    app = make_host()
+
+    async def run():
+        async with app.run_test(size=(100, 40)) as pilot:
+            t, out = ask_in_background(lambda: app._confirmer(request()))
+            assert await until(pilot, dialog_up(app))
+            await pilot.click("#allow")
+            await pilot.pause(0.2)
+            waiting = t.is_alive()
+            await pilot.press("escape")
+            assert await until(pilot, lambda: not t.is_alive())
+            return waiting, out
+
+    waiting, out = asyncio.run(run())
+    assert waiting, "the click right after the dialog appeared was not an answer"
+    assert out == [perm.DENIED]

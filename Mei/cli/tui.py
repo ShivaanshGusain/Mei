@@ -30,6 +30,7 @@ import traceback
 from pathlib import Path
 from typing import Optional
 
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Vertical
@@ -127,6 +128,40 @@ class ConfirmActionClose(Message):
         self.request_id = request_id
 
 
+class AllowOnceButton(Button):
+    """The "Allow once" button (Phase 1a-f3, F7): a mouse click counts only when
+    the dialog was armed as the press began and still is (see
+    ActionConfirmScreen.disarm). On Windows the click that brings the terminal
+    back to the front reaches Textual as a click on whatever is under the
+    pointer, and once approved a delete that way. A key press (Tab to this
+    button, then Enter) counts at once."""
+
+    _press_began_armed = False
+
+    def _armed(self) -> bool:
+        try:
+            return bool(getattr(self.screen, "pointer_armed", False))
+        except Exception:
+            return False
+
+    def focus_on_click(self) -> bool:
+        # Screen._forward_event focuses the widget under a mouse-down; an
+        # ignored click must not leave focus here, or Enter would approve.
+        return self._armed()
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        self._press_began_armed = self._armed()
+
+    def on_click(self, event: events.Click) -> None:
+        began_armed, self._press_began_armed = self._press_began_armed, False
+        if began_armed and self._armed():
+            return                       # Button._on_click presses
+        event.stop()
+        event.prevent_default()          # Button._on_click does not run
+        print("[PermissionGate] Ignored a click on 'Allow once' right after the dialog opened "
+              "or the window got focus; click again, or use Tab and Enter.")
+
+
 class ActionConfirmScreen(ModalScreen):
     """Asks the user to allow ONE destructive tool call, exactly as shown."""
 
@@ -135,6 +170,9 @@ class ActionConfirmScreen(ModalScreen):
     # nothing). The App's Esc (cancel) is inactive under a modal, so the
     # dialog has its own.
     AUTO_FOCUS = "#deny"
+    # Mouse clicks on "Allow once" count only after the dialog has been shown,
+    # with the app focused, for this long (Phase 1a-f3). Keys and Deny: at once.
+    ARM_DELAY_S = 1.0
     BINDINGS = [Binding("escape", "deny", "Deny", show=True)]
     CSS = """
     ActionConfirmScreen { align: center middle; }
@@ -155,6 +193,8 @@ class ActionConfirmScreen(ModalScreen):
         super().__init__()
         self._request = request
         self.expired = False
+        self.pointer_armed = False
+        self._arm_timer = None
 
     def compose(self) -> ComposeResult:
         r = self._request
@@ -169,7 +209,35 @@ class ActionConfirmScreen(ModalScreen):
             yield Static(f"Allowing covers this one action only. No answer in {r.timeout_s:.0f} s means Deny.",
                          id="note")
             yield Button("Deny", variant="primary", id="deny")
-            yield Button("Allow once", variant="error", id="allow")
+            yield AllowOnceButton("Allow once", variant="error", id="allow")
+
+    def on_mount(self) -> None:
+        # App.app_focus changes on AppFocus/AppBlur, and in App.on_event
+        # (textual/app.py:4067) on the first key or mouse-down while the app is
+        # unfocused, before that mouse-down reaches a widget. Watchers run
+        # synchronously, so the click that refocuses the app finds Allow disarmed.
+        self.watch(self.app, "app_focus", self._app_focus_changed, init=False)
+
+    def _app_focus_changed(self, focused: bool) -> None:
+        self.disarm()
+
+    def disarm(self) -> None:
+        """Ignore mouse clicks on Allow for ARM_DELAY_S from now (keys still count).
+        On open, on resume (a screen above closed) and on any app focus change."""
+        self.pointer_armed = False
+        if self._arm_timer is not None:
+            self._arm_timer.stop()
+        self._arm_timer = self.set_timer(self.ARM_DELAY_S, self._arm)
+
+    def _arm(self) -> None:
+        # Runs in the timer's task: must not raise (Textual would end the app).
+        # Not armed while the app is unfocused or another screen is on top;
+        # the focus change or the resume disarms again and restarts the timer.
+        self._arm_timer = None
+        try:
+            self.pointer_armed = bool(self.app.app_focus) and self.is_active
+        except Exception:
+            self.pointer_armed = False
 
     # Screen.dismiss pops the TOP screen. A click already queued when the
     # worker's timeout closed this dialog must not pop a second screen.
@@ -185,6 +253,14 @@ class ActionConfirmScreen(ModalScreen):
         # Timed out while another screen was on top: close as soon as it is visible.
         if self.expired:
             self.dismiss(None)
+            return
+        self.disarm()     # first shown, or shown again: the click guard starts over
+
+    def on_screen_suspend(self) -> None:
+        self.pointer_armed = False
+        if self._arm_timer is not None:
+            self._arm_timer.stop()
+            self._arm_timer = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -355,6 +431,22 @@ class MeiTUI(App):
             decide(APPROVED if allowed is True else DENIED)
 
         self.push_screen(screen, _after)
+
+    # AppFocus/AppBlur reach only the App. The dialogs also watch app_focus,
+    # but an AppFocus that does not change it (no AppBlur came first) would
+    # not reach them that way.
+    def on_app_focus(self, event: events.AppFocus) -> None:
+        self._disarm_action_confirms()
+
+    def on_app_blur(self, event: events.AppBlur) -> None:
+        self._disarm_action_confirms()
+
+    def _disarm_action_confirms(self) -> None:
+        for screen in list(self._action_confirms.values()):
+            try:
+                screen.disarm()
+            except Exception:
+                pass
 
     def on_confirm_action_close(self, msg: ConfirmActionClose) -> None:
         screen = self._action_confirms.pop(msg.request_id, None)

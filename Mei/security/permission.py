@@ -43,6 +43,9 @@ DENIED = "denied"
 TIMEOUT = "timeout"
 CANCELLED = "cancelled"
 UNAVAILABLE = "unavailable"
+# Not an answer: the gate's decision when an approval is void because the
+# target changed while the dialog was open (CONFIRMATION_RECEIVED carries it).
+STALE = "stale"
 
 # ActionResult.error_code for a call the user did not allow. The planner and
 # Tier-1 replay stop the command on these, and they don't count against a
@@ -267,7 +270,10 @@ def gate_call(tool: str, params: Any, *, cwd: Optional[str] = None,
     """None if the call may run now, else the Refusal to return instead of running it.
 
     notify(event_name, **data) is told CONFIRMATION_NEEDED before asking and
-    CONFIRMATION_RECEIVED after; its errors are ignored.
+    CONFIRMATION_RECEIVED once the outcome is known, with decision = the
+    answer, or STALE for an approval that the target change made void (the
+    executor writes every decision to the run log from it). Its errors are
+    ignored.
     """
     blocked = protected_process_refusal(tool, params)
     if blocked is not None:
@@ -290,23 +296,26 @@ def gate_call(tool: str, params: Any, *, cwd: Optional[str] = None,
             decision = UNAVAILABLE
     if type(decision) is not str:
         decision = "invalid"   # True, None, ... are not an approval
-    _notify(notify, "CONFIRMATION_RECEIVED", action=tool, summary=summary,
-            request_id=request.request_id, decision=decision)
+    refusal = None
     if decision == APPROVED:
         # The approval covers what the user saw. If the target changed while
         # the dialog was open (a file became a folder, a file appeared), it is void.
         again = _describe(tool, params, cwd)
-        if again is None or again[0] == summary:
-            return None
-        return Refusal(CONFIRMATION_STALE,
-                       f"Not done: the target changed while waiting for your answer. You allowed "
-                       f"'{summary}', but now it would be '{again[0]}'.",
-                       {"permission": {"decision": "stale", "summary": summary,
-                                       "request_id": request.request_id}})
-    code, text = _REFUSALS.get(decision, _DECLINED)
-    return Refusal(code, text.format(s=summary, t=request.timeout_s),
-                   {"permission": {"decision": decision, "summary": summary,
-                                   "request_id": request.request_id}})
+        if again is not None and again[0] != summary:
+            refusal = Refusal(CONFIRMATION_STALE,
+                              f"Not done: the target changed while waiting for your answer. You allowed "
+                              f"'{summary}', but now it would be '{again[0]}'.",
+                              {"permission": {"decision": STALE, "summary": summary,
+                                              "request_id": request.request_id}})
+    else:
+        code, text = _REFUSALS.get(decision, _DECLINED)
+        refusal = Refusal(code, text.format(s=summary, t=request.timeout_s),
+                          {"permission": {"decision": decision, "summary": summary,
+                                          "request_id": request.request_id}})
+    _notify(notify, "CONFIRMATION_RECEIVED", action=tool, summary=summary,
+            request_id=request.request_id,
+            decision=APPROVED if refusal is None else refusal.data["permission"]["decision"])
+    return refusal
 
 
 class BlockingConfirmer:

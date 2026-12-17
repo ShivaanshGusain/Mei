@@ -20,7 +20,7 @@ from .debug.logger import get_execution_logger
 
 from .handlers import register_all_tools #[TODO]
 from ..security.tool_policy import tool_disabled_message, disabled_tools
-from ..security.permission import gate_call, strip_model_consent
+from ..security.permission import USER_DECISION_CODES, gate_call, strip_model_consent
 
 
 DEFAULT_STEP_DELAY = 0.1
@@ -246,7 +246,10 @@ class PlanExecutor:
         refusal = gate_call(action, parameters, cwd=context.get_variable("cwd"),
                             notify=_emit_permission_event)
         if refusal is not None:
-            print(f"[PermissionGate] {action}: {refusal.error_code}")
+            if refusal.error_code not in USER_DECISION_CODES:
+                # Refused without asking (protected_process). Asked calls are
+                # logged with their decision by _emit_permission_event.
+                print(f"[PermissionGate] {action}: {refusal.error_code}")
             return ActionResult(success=False, error=refusal.error, error_code=refusal.error_code,
                                 data=refusal.data, method_used="permission_gate")
 
@@ -272,6 +275,13 @@ class PlanExecutor:
         return self._is_executing
     
 def _emit_permission_event(event_name: str, **data) -> None:
+    if event_name == "CONFIRMATION_RECEIVED":
+        # Phase 1a-f3: every decision on an asked call (approved, denied,
+        # timeout, cancelled, unavailable, stale, ...) goes to the run log, which
+        # tees stdout, with what it was about; the trace pane keeps no record.
+        summary = " ".join(str(data.get("summary", "")).splitlines())
+        print(f"[PermissionGate] {data.get('action')}: {data.get('decision')} | {summary} "
+              f"| request {data.get('request_id')}")
     emit(EventType[event_name], source="PermissionGate", **data)
 
 _executor_instance:Optional[PlanExecutor] = None

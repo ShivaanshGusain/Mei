@@ -92,6 +92,7 @@ class TracePane(RichLog):
                 "timeout":     "  [yellow]x No answer in time: not done[/yellow]",
                 "cancelled":   "  [yellow]x Cancelled before you answered: not done[/yellow]",
                 "unavailable": "  [yellow]x Could not ask you (no confirmation window): not done[/yellow]",
+                "stale":       "  [yellow]x You allowed it, but the target changed before it ran: not done[/yellow]",
             }.get(decision, f"  [yellow]x Not allowed ({escape(str(decision))})[/yellow]"))
 
         elif et == EventType.LLM_LOADING:

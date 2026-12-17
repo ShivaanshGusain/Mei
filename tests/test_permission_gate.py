@@ -312,6 +312,97 @@ def test_events_are_emitted(ex, victim):
     json.dumps(needed)   # events.jsonl (harness) must be able to record it
 
 
+# ── every decision is in the run log (Phase 1a-f3, F7) ───────────────────────
+# The run log tees stdout; before 1a-f3 only refusals were printed (without
+# their target), so an approval left no trace there.
+
+def gate_lines(capsys):
+    return [line for line in capsys.readouterr().out.splitlines() if line.startswith("[PermissionGate]")]
+
+
+@pytest.mark.parametrize("answer, decision", [
+    (perm.APPROVED, "approved"), (perm.DENIED, "denied"), (perm.TIMEOUT, "timeout"),
+    (perm.CANCELLED, "cancelled"), (perm.UNAVAILABLE, "unavailable"), (None, "invalid"),
+])
+def test_every_decision_is_logged_with_tool_and_target(ex, victim, capsys, answer, decision):
+    tool(ex, "delete_path")
+    fake = Fake(answer)
+    perm.set_confirmer(fake)
+    ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())
+    req = fake.requests[0]
+    assert req.summary == f"Delete the file {victim.resolve()} (it goes to the Recycle Bin)"
+    assert gate_lines(capsys) == [
+        f"[PermissionGate] delete_path: {decision} | {req.summary} | request {req.request_id}"]
+
+
+def test_no_confirmer_is_logged_as_unavailable(ex, victim, capsys):
+    tool(ex, "delete_path")
+    ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())
+    (line,) = gate_lines(capsys)
+    assert line.startswith(f"[PermissionGate] delete_path: unavailable | Delete the file {victim.resolve()} ")
+    assert line.rsplit(" ", 1)[-1] != "None", "the request id is named"
+
+
+def received_decisions(run):
+    seen = []
+    bus = get_event_bus()
+    record = lambda event: seen.append(dict(event.data))   # noqa: E731
+    bus.subscribe(EventType.CONFIRMATION_RECEIVED, record)
+    try:
+        run()
+    finally:
+        bus.unsubscribe(EventType.CONFIRMATION_RECEIVED, record)
+    return [d["decision"] for d in seen]
+
+
+def test_a_void_approval_is_received_and_logged_as_stale(ex, tmp_path, capsys):
+    target = tmp_path / "thing"
+    target.write_text("x", encoding="utf-8")
+    tool(ex, "delete_path")
+
+    def approve_after_a_swap(request):
+        target.unlink()
+        target.mkdir()
+        return perm.APPROVED
+
+    perm.set_confirmer(approve_after_a_swap)
+    out = []
+    assert received_decisions(
+        lambda: out.append(ex.execute_single_action("delete_path", {"path": str(target)}, Ctx()))) == ["stale"]
+    assert out[0].error_code == "confirmation_stale" and out[0].data["permission"]["decision"] == perm.STALE
+    (line,) = gate_lines(capsys)
+    assert line.startswith(f"[PermissionGate] delete_path: stale | Delete the file {target.resolve()} ")
+
+
+def test_an_approval_is_received_as_approved(ex, victim):
+    tool(ex, "delete_path")
+    perm.set_confirmer(Fake(perm.APPROVED))
+    assert received_decisions(
+        lambda: ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())) == ["approved"]
+    assert len(ex.ran) == 1
+
+
+def test_a_refusal_without_asking_keeps_its_one_line(ex, capsys):
+    tool(ex, "terminate_app")
+    perm.set_confirmer(Fake(perm.APPROVED))
+    ex.execute_single_action("terminate_app", {"pid": os.getpid()}, Ctx())
+    assert gate_lines(capsys) == ["[PermissionGate] terminate_app: protected_process"]
+
+
+def test_ungated_calls_log_nothing(ex, tmp_path, capsys):
+    tool(ex, "create_folder")
+    ex.execute_single_action("create_folder", {"path": str(tmp_path / "new")}, Ctx())
+    assert gate_lines(capsys) == [] and len(ex.ran) == 1
+
+
+def test_the_log_line_stays_one_line(executor_mod, capsys):
+    executor_mod._emit_permission_event("CONFIRMATION_RECEIVED", action="run_shell_command",
+                                        summary="Run the command: echo a\necho b", request_id="r1",
+                                        decision="denied")
+    assert gate_lines(capsys) == ["[PermissionGate] run_shell_command: denied | Run the command: echo a echo b "
+                                  "| request r1"]
+
+
 # ── which calls are asked about ──────────────────────────────────────────────
 
 def test_policy_table(tmp_path):
@@ -630,6 +721,7 @@ def test_trace_pane_reports_the_question_and_the_answer(monkeypatch):
                 "timeout": "No answer in time: not done",
                 "cancelled": "Cancelled before you answered: not done",
                 "unavailable": "Could not ask you (no confirmation window): not done",
+                "stale": "You allowed it, but the target changed before it ran: not done",
                 "invalid": "Not allowed (invalid)"}
     for decision, text in expected.items():
         assert text in show(EventType.CONFIRMATION_RECEIVED, decision=decision), decision
