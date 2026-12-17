@@ -231,11 +231,30 @@ def test_a_timeout_under_another_dialog_closes_it_when_shown_again():
     assert after == ["Screen"]
 
 
-def test_a_click_racing_the_timeout_close_does_not_crash():
-    # The worker timed out and posted ConfirmActionClose; a click was already
-    # queued on the dialog. Dismissing twice would pop a screen that is not
-    # the dialog (ScreenStackError with one screen left) and end the TUI.
-    from Mei.cli.tui import ConfirmActionClose
+class FakeClock:
+    """permission.py's `time`, with a monotonic clock the test moves."""
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.mark.parametrize("loop_turns_before_click", [0, 1])
+def test_a_click_racing_the_timeout_close_does_not_crash(monkeypatch, loop_turns_before_click):
+    # As in production (Phase 1a-f6, F1): BlockingConfirmer decides TIMEOUT
+    # first and only then posts ConfirmActionClose (its only producer); a click
+    # on "Allow once" arrives after that. The app and the dialog have message
+    # queues of their own, so either may be handled first: with the click
+    # posted before the loop runs again it usually is, after one turn of the
+    # loop the close usually is and the click finds the dialog closed. In both
+    # orders the worker's answer stays TIMEOUT and only the dialog closes:
+    # dismissing twice would pop a screen that is not the dialog
+    # (ScreenStackError with one screen left) and end the TUI.
+    clock = FakeClock()
+    monkeypatch.setattr(perm, "time", clock)
     app = make_host()
 
     async def run():
@@ -244,15 +263,21 @@ def test_a_click_racing_the_timeout_close_does_not_crash():
             t, out = ask_in_background(lambda: app._confirmer(req))
             assert await until(pilot, dialog_up(app))
             dialog = app.screen
-            app.post_message(ConfirmActionClose(req.request_id))
-            dialog.post_message(Button.Pressed(dialog.query_one("#allow", Button)))
-            assert await until(pilot, lambda: not t.is_alive())
+            allow = dialog.query_one("#allow", Button)
+            clock.now += req.timeout_s + 1.0   # the deadline passes
+            t.join(5)   # blocks the event loop: the worker decides and posts the close, nothing is handled
+            decided = (list(out), t.is_alive())
+            for _ in range(loop_turns_before_click):
+                await asyncio.sleep(0)
+            dialog.post_message(Button.Pressed(allow))   # the late click
+            await until(pilot, lambda: len(app.screen_stack) == 1, seconds=2.0)
             await pilot.pause(0.2)
-            return out, stack(app)
+            return decided, out, stack(app), dict(app._action_confirms)
 
-    out, screens = asyncio.run(run())
-    assert screens == ["Screen"]
-    assert out == [perm.DENIED], "the close counts as no; the late click is ignored"
+    decided, out, screens, pending = asyncio.run(run())
+    assert decided == ([perm.TIMEOUT], False), "the worker decided before the click arrived"
+    assert out == [perm.TIMEOUT], "the late click changes nothing"
+    assert screens == ["Screen"] and pending == {}
 
 
 def test_ctrl_q_under_the_dialog_quits_and_refuses(tmp_path):

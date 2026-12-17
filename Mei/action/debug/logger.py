@@ -5,6 +5,7 @@ from typing import Dict, Any, Optional, List
 from pathlib import Path
 
 from ...core.config import get_config
+from ...core.run_logger import logs_dir
 
 
 DEFAULT_LOG_DIR = 'data/execution_logs'
@@ -225,5 +226,6 @@ _logger_instance: Optional[ExecutionLogger] = None
 def get_execution_logger()->ExecutionLogger:
     global _logger_instance
     if _logger_instance is None:
-        _logger_instance = ExecutionLogger()
+        # logs/, or MEI_LOG_DIR (1a-f6: the tests point it at a temporary folder)
+        _logger_instance = ExecutionLogger(log_dir=str(logs_dir()))
     return _logger_instance

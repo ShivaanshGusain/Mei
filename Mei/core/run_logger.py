@@ -17,6 +17,10 @@ Usage: call install_run_logging() once at startup, AFTER any other
 sys.stdout/sys.stderr reassignment (e.g. after TUIPrintCapture is installed
 in tui.py's on_mount) so this wraps the final stream, not one that then gets
 overwritten.
+
+logs/ is relative to the working directory; MEI_LOG_DIR moves it (Phase
+1a-f6: the tests point it into each test's temporary folder). The execution
+logger (Mei/action/debug/logger.py) writes its execution_*.json there too.
 """
 from __future__ import annotations
 
@@ -44,7 +48,7 @@ def _open_log_file() -> TextIO:
     global _log_file, _log_path
     if _log_file is not None:
         return _log_file
-    log_dir = Path("logs")
+    log_dir = logs_dir()
     log_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     _log_path = log_dir / f"run_{timestamp}.log"
@@ -231,6 +235,12 @@ def print_logged(line: str) -> None:
             pass
     if out is not None:
         out.write(line + "\n")
+
+
+def logs_dir() -> Path:
+    """Mei's log folder: MEI_LOG_DIR when set (not empty), else logs/ in the
+    working directory. Read on every call."""
+    return Path(os.environ.get("MEI_LOG_DIR") or "logs")
 
 
 def stack_dumps_enabled() -> bool:
