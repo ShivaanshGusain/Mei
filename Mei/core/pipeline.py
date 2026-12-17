@@ -134,14 +134,24 @@ def _do_process_user_command(text: str, context: ExecutionContext) -> bool:
         return planner.execute_sequence(sequence, context)
 
     # ── Phase 1: Memory pre-flight ────────────────────────────────────────────
-    candidate = find_matching_goal(text, get_config().kuzu.bypass_confidence_threshold)
-    print(f"[Pipeline] Memory lookup: candidate={candidate}")
-
     # 1a.6: until Phase 5, a remembered goal is used only for a repeat of its
     # own command. Tier 2 prompts show the stored step text and parameters,
     # never the new command, so a similar command (report_2024 vs report_2025)
     # would redo the old one. Only a real False in config turns this off.
-    if (candidate and getattr(get_config().kuzu, "replay_exact_command_only", True) is not False
+    exact_only = getattr(get_config().kuzu, "replay_exact_command_only", True) is not False
+    threshold = get_config().kuzu.bypass_confidence_threshold
+    if exact_only:
+        # 1a-f5 (F9): the embedder lowercases, so "Create a folder ..." and
+        # "create a folder ..." tie and the newer one ranks first. An exact
+        # repeat among the matches is used before memory gives up.
+        wanted = _normalize_command(text)
+        candidate = find_matching_goal(
+            text, threshold, prefer=lambda goal: _normalize_command(goal.get("raw_command")) == wanted)
+    else:
+        candidate = find_matching_goal(text, threshold)
+    print(f"[Pipeline] Memory lookup: candidate={candidate}")
+
+    if (candidate and exact_only
             and _normalize_command(candidate.get("raw_command")) != _normalize_command(text)):
         print(f"[Pipeline] Memory match is a different command "
               f"({candidate.get('raw_command')!r}); decomposing fresh.")

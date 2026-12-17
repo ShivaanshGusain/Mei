@@ -274,7 +274,7 @@ def arm_tier1(mei, monkeypatch, target, heals):
     monkeypatch.setattr(pl, "get_config", lambda: SimpleNamespace(
         kuzu=SimpleNamespace(enable_graph_memory=True, bypass_confidence_threshold=0.8,
                              enable_tier1_replay=True)))
-    monkeypatch.setattr(pl, "find_matching_goal", lambda text, threshold: candidate)
+    monkeypatch.setattr(pl, "find_matching_goal", lambda text, threshold, prefer=None: candidate)
     monkeypatch.setattr(pl, "get_procedure", lambda gid: stored)
     monkeypatch.setattr(pl, "get_microplanner", lambda: SimpleNamespace(
         heal_from_failure=lambda **kw: heals.append(kw) or True,

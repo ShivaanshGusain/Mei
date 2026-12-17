@@ -5,18 +5,31 @@ Provides HNSW vector search for finding matching past goals and retrieving
 their action chains for direct execution (LLM bypass).
 """
 
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Callable
 from .connection import get_kuzu_connection
 from .embedder import embed
 
-def find_matching_goal(raw_command: str, threshold: float) -> Optional[Dict[str, Any]]:
+def find_matching_goal(raw_command: str, threshold: float,
+                       prefer: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Optional[Dict[str, Any]]:
+      """The stored goal that best matches raw_command with a confidence above
+      `threshold`, or None. The vector index returns the 10 nearest goals; the
+      best ranks first, the newest first among equal scores.
+
+      With `prefer` (1a-f5), the first goal above the threshold for which
+      prefer(goal) is true is returned instead, even if a goal above it ranks
+      better; if none is, the best match, as without `prefer`. The embedder
+      lowercases, so case variants of one command get the same vector and tie,
+      and only the newest of them used to be seen (F9).
+      """
       try:
           embedding = embed(raw_command)
           if all(v == 0.0 for v in embedding[:10]):
               return None
 
           conn = get_kuzu_connection()
-          rows = conn.execute("""
+          # Without `prefer` only the best row is needed: the query as before.
+          limit = "LIMIT 1" if prefer is None else ""
+          rows = conn.execute(f"""
             CALL QUERY_VECTOR_INDEX('Goal', 'goal_hnsw', $emb, 10)
             RETURN node.id AS id, node.raw_command AS raw_command,
                     node.action AS action, node.target AS target,
@@ -26,14 +39,21 @@ def find_matching_goal(raw_command: str, threshold: float) -> Optional[Dict[str,
                     node.verified_reliability AS verified_reliability,
                     (1.0 - distance) AS confidence
             ORDER BY confidence DESC, node.created_at DESC
-            LIMIT 1
+            {limit}
         """, {"emb": embedding})
 
-          if rows:
-              best = rows[0]
-              if best["confidence"] > threshold:
-                  return best
-          return None
+          matches = [row for row in rows if row["confidence"] > threshold]
+          if not matches:
+              return None
+          if prefer is not None:
+              for row in matches:
+                  if prefer(row):
+                      if row is not matches[0]:
+                          print(f"[Memory] Using goal {row.get('id')} ({row.get('raw_command')!r}) "
+                                f"over the better-ranked {matches[0].get('id')} "
+                                f"({matches[0].get('raw_command')!r}).")
+                      return row
+          return matches[0]
       except Exception as e:
           print(f"[Memory] find_matching_goal error: {e}")
           return 

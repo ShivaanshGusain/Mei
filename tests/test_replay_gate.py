@@ -8,10 +8,13 @@
   whitespace is ignored: case and punctuation count ("type Hello World" is not
   "type hello world").
 - Tier 1 replays record per-step evidence too, and every failure counts.
+- 1a-f5: case variants of a command tie in the vector search; an exact repeat
+  among the matches above the threshold is used, not only the newest (F9).
 
-Runs on any OS: pipeline.py and evaluator.py are the real code, loaded from
-their files with stand-ins for the Windows-only modules (as in
-tests/test_create_split.py).
+Runs on any OS: pipeline.py, evaluator.py and procedural.py are the real code,
+loaded from their files with stand-ins for the Windows-only modules (as in
+tests/test_create_split.py). One test runs the real Cypher on a scratch Kùzu
+database where kuzu is installed (Mei's Windows venv).
 """
 import importlib.util
 import json
@@ -140,7 +143,8 @@ def pl(monkeypatch, evaluator):
     extractor = SimpleNamespace(decompose=lambda text: rec.decomposed.append(text) or IntentSequence(
         raw_command=text, steps=[IntentStep(step_id=1, description=text, expected_output="", domain="file")]))
     monkeypatch.setattr(mod, "get_config", lambda: SimpleNamespace(kuzu=rec.kuzu))
-    monkeypatch.setattr(mod, "find_matching_goal", lambda text, threshold: rec.candidate)
+    # One goal in this graph: the lookup returns it whether or not it is the preferred one.
+    monkeypatch.setattr(mod, "find_matching_goal", lambda text, threshold, prefer=None: rec.candidate)
     monkeypatch.setattr(mod, "get_procedure", procedure)
     monkeypatch.setattr(mod, "get_executor", lambda: rec.executor)
     monkeypatch.setattr(mod, "get_microplanner", lambda: planner)
@@ -279,3 +283,182 @@ def test_only_a_real_false_allows_similar_commands(pl, tmp_path, value, replayed
     pl.mod._do_process_user_command("Create a folder named invoices on the Desktop", Ctx())
     assert (found(pl) == [2]) is replayed
     assert (pl.decomposed == []) is replayed
+
+
+# ── 1a-f5: an exact repeat among tied matches (F9) ───────────────────────────
+# The embedder lowercases, so case variants of a command get the same vector.
+# find_matching_goal used to return only the best match (the newest of tied
+# goals), and the exact-repeat rule then rejected it: the capitalised variant
+# shadowed the original goal. These run the real procedural.find_matching_goal
+# on a fake graph that answers the vector query as Kùzu does: the 10 nearest
+# goals, ORDER BY confidence DESC, created_at DESC, LIMIT if the query has one.
+
+ORIGINAL = "create a folder named mei_gate_test on the Desktop"
+VARIANT = "Create a folder named mei_gate_test on the Desktop"
+
+
+class FakeGraph:
+    def __init__(self, goals):
+        self.goals = goals          # dicts with a "confidence" for the command being looked up
+        self.queries = []
+
+    def execute(self, query, params=None):
+        self.queries.append(query)
+        assert "QUERY_VECTOR_INDEX('Goal', 'goal_hnsw', $emb, 10)" in query
+        nearest = sorted(self.goals, key=lambda g: -g["confidence"])[:10]
+        rows = sorted(nearest, key=lambda g: (g["confidence"], g["created_at"]), reverse=True)
+        return [dict(g) for g in (rows[:1] if "LIMIT 1" in query else rows)]
+
+
+def goal(gid, raw_command, created_at, confidence=1.0, **extra):
+    return {"id": gid, "raw_command": raw_command, "created_at": created_at, "confidence": confidence,
+            "stability_score": 0.8, "verified_total_count": 2, "verified_reliability": 0.7, **extra}
+
+
+def load_procedural(monkeypatch, graph, embedding=None):
+    vector = embedding or [0.1] * 384
+    return _load(monkeypatch, "Mei.memory.graph.procedural_f5", "Mei/memory/graph/procedural.py", {
+        "Mei.memory": _pkg("Mei.memory"),
+        "Mei.memory.graph": _pkg("Mei.memory.graph"),
+        "Mei.memory.graph.connection": _mod("Mei.memory.graph.connection", get_kuzu_connection=lambda: graph),
+        "Mei.memory.graph.embedder": _mod("Mei.memory.graph.embedder", embed=lambda text: list(vector)),
+    })
+
+
+def exact(command):
+    return lambda g: " ".join(str(g.get("raw_command") or "").split()) == " ".join(command.split())
+
+
+def test_without_prefer_the_lookup_is_unchanged(monkeypatch):
+    # Mei/memory/episodic.py and graph/working.py call find_matching_goal(text, threshold=...).
+    graph = FakeGraph([goal("g_old", ORIGINAL, "2026-12-16T13:00"), goal("g_new", VARIANT, "2026-12-16T13:30")])
+    procedural = load_procedural(monkeypatch, graph)
+    assert procedural.find_matching_goal(ORIGINAL, threshold=0.85)["id"] == "g_new", "the newest of a tie"
+    assert procedural.find_matching_goal(ORIGINAL, 0.85)["id"] == "g_new"
+    assert all(q.rstrip().endswith("LIMIT 1") for q in graph.queries)
+
+
+def test_prefer_finds_the_exact_repeat_among_tied_goals(monkeypatch, capsys):
+    graph = FakeGraph([goal("g_old", ORIGINAL, "2026-12-16T13:00"), goal("g_new", VARIANT, "2026-12-16T13:30"),
+                       goal("g_other", "Create a folder named invoices on the Desktop", "2026-12-16T14:00", 0.9)])
+    procedural = load_procedural(monkeypatch, graph)
+    found_goal = procedural.find_matching_goal(ORIGINAL, 0.85, prefer=exact(ORIGINAL))
+    assert found_goal["id"] == "g_old" and found_goal["confidence"] == 1.0
+    assert "LIMIT" not in graph.queries[-1]
+    assert "Using goal g_old" in capsys.readouterr().out
+    assert procedural.find_matching_goal(VARIANT, 0.85, prefer=exact(VARIANT))["id"] == "g_new"
+    assert "Using goal" not in capsys.readouterr().out, "the best match was already the exact one"
+
+
+def test_prefer_without_an_exact_goal_returns_the_best_match(monkeypatch):
+    graph = FakeGraph([goal("g_old", ORIGINAL, "2026-12-16T13:00"), goal("g_new", VARIANT, "2026-12-16T13:30")])
+    procedural = load_procedural(monkeypatch, graph)
+    assert procedural.find_matching_goal(ORIGINAL + ".", 0.85, prefer=exact(ORIGINAL + "."))["id"] == "g_new"
+
+
+def test_prefer_never_reaches_below_the_threshold(monkeypatch):
+    graph = FakeGraph([goal("g_new", VARIANT, "2026-12-16T13:30", 0.9),
+                       goal("g_old", ORIGINAL, "2026-12-16T13:00", 0.85)])
+    procedural = load_procedural(monkeypatch, graph)
+    assert procedural.find_matching_goal(ORIGINAL, 0.85, prefer=exact(ORIGINAL))["id"] == "g_new"
+    assert procedural.find_matching_goal(ORIGINAL, 0.95, prefer=exact(ORIGINAL)) is None
+    assert procedural.find_matching_goal(ORIGINAL, 0.95) is None
+
+
+def test_no_embedding_means_no_lookup(monkeypatch):
+    graph = FakeGraph([goal("g_old", ORIGINAL, "2026-12-16T13:00")])
+    procedural = load_procedural(monkeypatch, graph, embedding=[0.0] * 384)
+    assert procedural.find_matching_goal(ORIGINAL, 0.85, prefer=exact(ORIGINAL)) is None
+    assert graph.queries == []
+
+
+def tie(pl, monkeypatch, tmp_path, *goals):
+    graph = FakeGraph(list(goals))
+    procedural = load_procedural(monkeypatch, graph)
+    monkeypatch.setattr(pl.mod, "find_matching_goal", procedural.find_matching_goal)
+    arm(pl, tmp_path)
+    pl.candidate = None
+    return graph
+
+
+def test_the_original_command_uses_its_own_goal_when_a_variant_is_newer(pl, monkeypatch, tmp_path, capsys):
+    tie(pl, monkeypatch, tmp_path, goal("g_old", ORIGINAL, "2026-12-16T13:00"),
+        goal("g_new", VARIANT, "2026-12-16T13:30"))
+    ctx = Ctx()
+    assert pl.mod._do_process_user_command(ORIGINAL, ctx) is True
+    assert found(pl) == [2] and pl.decomposed == [] and pl.procedures == ["g_old"]
+    assert ctx.vars["matched_goal_id"] == "g_old"
+    assert "different command" not in capsys.readouterr().out
+
+
+def test_the_variant_uses_its_own_goal(pl, monkeypatch, tmp_path):
+    tie(pl, monkeypatch, tmp_path, goal("g_old", ORIGINAL, "2026-12-16T13:00"),
+        goal("g_new", VARIANT, "2026-12-16T13:30"))
+    ctx = Ctx()
+    assert pl.mod._do_process_user_command("  " + VARIANT, ctx) is True
+    assert pl.procedures == ["g_new"] and ctx.vars["matched_goal_id"] == "g_new"
+
+
+@pytest.mark.parametrize("typed", [
+    "create a folder named mei_gate_test on the desktop",    # case still counts
+    ORIGINAL + ".",                                          # punctuation still counts
+])
+def test_without_an_exact_goal_among_the_tie_the_command_is_decomposed_fresh(pl, monkeypatch, tmp_path, capsys,
+                                                                             typed):
+    tie(pl, monkeypatch, tmp_path, goal("g_old", ORIGINAL, "2026-12-16T13:00"),
+        goal("g_new", VARIANT, "2026-12-16T13:30"))
+    ctx = Ctx(matched_goal_id="stale")
+    assert pl.mod._do_process_user_command(typed, ctx) is True
+    assert pl.decomposed == [typed] and found(pl) == [] and pl.procedures == []
+    assert ctx.vars["matched_goal_id"] is None
+    assert f"different command ({VARIANT!r})" in capsys.readouterr().out
+
+
+def test_similar_commands_allowed_still_take_the_best_match(pl, monkeypatch, tmp_path):
+    graph = tie(pl, monkeypatch, tmp_path, goal("g_old", ORIGINAL, "2026-12-16T13:00"),
+                goal("g_new", VARIANT, "2026-12-16T13:30"))
+    pl.kuzu.replay_exact_command_only = False
+    assert pl.mod._do_process_user_command(ORIGINAL, Ctx()) is True
+    assert pl.procedures == ["g_new"] and graph.queries[-1].rstrip().endswith("LIMIT 1")
+
+
+def test_on_a_scratch_kuzu_database(monkeypatch, tmp_path):
+    """The real Cypher on Kùzu (Windows venv; skipped where kuzu is missing):
+    two goals with the same vector and a third one far away."""
+    kuzu = pytest.importorskip("kuzu")
+    schema = _load(monkeypatch, "mei_graph_schema_f5", "Mei/memory/graph/schema.py")
+    connection = _load(monkeypatch, "Mei.memory.graph.connection_f5", "Mei/memory/graph/connection.py")
+
+    def emb(i):
+        v = [0.01] * 384
+        v[i] = 1.0
+        return v
+
+    path = tmp_path / "data" / "kuzu_memory"
+    path.parent.mkdir()
+    db = kuzu.Database(str(path))
+    conn = kuzu.Connection(db)
+    try:
+        for q in schema.KUZU_SCHEMA:
+            conn.execute(q)
+        for gid, command, created, i in (("g_old", ORIGINAL, "2026-12-16T13:00:00", 0),
+                                         ("g_new", VARIANT, "2026-12-16T13:30:00", 0),
+                                         ("g_far", "Open Notepad", "2026-12-16T14:00:00", 1)):
+            conn.execute("CREATE (g:Goal {id: $id, raw_command: $cmd, created_at: $at, embedding: $emb, "
+                         "stability_score: 0.6})", {"id": gid, "cmd": command, "at": created, "emb": emb(i)})
+        conn.execute("CALL CREATE_VECTOR_INDEX('Goal', 'goal_hnsw', 'embedding')")
+    finally:
+        conn.close()
+        db.close()
+
+    graph = connection.KuzuConnection(str(path))
+    try:
+        procedural = load_procedural(monkeypatch, graph, embedding=emb(0))
+        assert procedural.find_matching_goal(ORIGINAL, 0.85)["id"] == "g_new"
+        best = procedural.find_matching_goal(ORIGINAL, 0.85, prefer=exact(ORIGINAL))
+        assert best["id"] == "g_old" and best["confidence"] > 0.99
+        assert procedural.find_matching_goal("Open Notepad", 0.85, prefer=exact("Open Notepad"))["id"] == "g_new", (
+            "g_far is below the threshold for this vector")
+    finally:
+        graph.close()
+        graph._db.close()

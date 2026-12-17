@@ -435,7 +435,7 @@ def _arm_tier1(pipeline, monkeypatch, actions, executor, planner):
     monkeypatch.setattr(pipeline, "get_config", lambda: SimpleNamespace(
         kuzu=SimpleNamespace(enable_graph_memory=True, bypass_confidence_threshold=0.8,
                              enable_tier1_replay=True)))
-    monkeypatch.setattr(pipeline, "find_matching_goal", lambda text, threshold: candidate)
+    monkeypatch.setattr(pipeline, "find_matching_goal", lambda text, threshold, prefer=None: candidate)
     monkeypatch.setattr(pipeline, "get_procedure", lambda gid: actions)
     monkeypatch.setattr(pipeline, "get_executor", lambda: executor)
     monkeypatch.setattr(pipeline, "get_microplanner", lambda: planner)
