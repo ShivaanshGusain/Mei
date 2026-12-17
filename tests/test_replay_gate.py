@@ -113,7 +113,7 @@ def pl(monkeypatch, evaluator):
         "Mei.perception.System": _pkg("Mei.perception.System"),
         "Mei.perception.System.windows": _mod("Mei.perception.System.windows", WindowManager=object),
         "Mei.memory": _pkg("Mei.memory"),
-        "Mei.memory.graph": _mod("Mei.memory.graph", __path__=[], find_matching_goal=lambda *a: None,
+        "Mei.memory.graph": _mod("Mei.memory.graph", __path__=[], find_matching_goal=lambda *a, **k: None,
                                  get_procedure=lambda gid: []),
         "Mei.memory.graph.procedural": _mod("Mei.memory.graph.procedural",
                                             update_goal_stats=lambda gid, **kw: rec.stats.append((gid, kw))),
@@ -283,6 +283,35 @@ def test_only_a_real_false_allows_similar_commands(pl, tmp_path, value, replayed
     pl.mod._do_process_user_command("Create a folder named invoices on the Desktop", Ctx())
     assert (found(pl) == [2]) is replayed
     assert (pl.decomposed == []) is replayed
+
+
+# ── 1a-f4: a Tier 2 replay of the recorded navigate step (F10) ──────────────
+# Step 1 of every Phase 1a Windows run was change_directory to the Desktop. A
+# Tier 2 replay re-plans the stored step with its stored label, target None and
+# the stored call's own parameters as its planned parameters.
+
+def test_a_tier2_replay_of_the_recorded_navigate_step_is_verified(pl, evaluator, tmp_path):
+    desktop = tmp_path / "Desktop"; desktop.mkdir()
+    arm(pl, tmp_path)
+    pl.actions = [
+        {"tool_name": "change_directory", "parameters_json": json.dumps({"path": str(desktop)}),
+         "step_description": "Navigate to the User Desktop", "step_domain": "system",
+         "step_expected_output": "User Desktop directory is accessed"},
+        pl.actions[0],
+    ]
+    assert pl.mod._do_process_user_command(STORED_COMMAND, Ctx()) is True
+    assert found(pl) == [2]
+    step = pl.planned[0].steps[0]
+    assert (step.domain, step.target, step.parameters) == ("system", None, {"path": str(desktop)})
+    result = ActionResult(success=True, method_used="context",
+                          data={"old_cwd": "C:\\Users\\Asus\\Projects\\Mei", "new_cwd": str(desktop)})
+    got = evaluator.check_step(step, result, Ctx(), action="change_directory")
+    assert got == (True, f"'{desktop}' exists", True)
+    assert evaluator.step_evidence(result, got[2], got[1])["level"] == "verified"
+    # The planner went somewhere else: not the stored step's folder, no evidence.
+    elsewhere = tmp_path / "Mei"; elsewhere.mkdir()
+    moved_on = ActionResult(success=True, method_used="context", data={"old_cwd": "C:/", "new_cwd": str(elsewhere)})
+    assert evaluator.check_step(step, moved_on, Ctx(), action="change_directory") == (True, "Success", False)
 
 
 # ── 1a-f5: an exact repeat among tied matches (F9) ───────────────────────────

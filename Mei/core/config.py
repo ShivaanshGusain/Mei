@@ -833,3 +833,20 @@ def init_config(path: str = "config.yaml") -> Config:
     global _config
     _config = Config.load(path)
     return _config
+
+
+# Phase 1a-f6: where Mei's memory database is. Every open of it (the agent's
+# connection, the read-only /graph viewer) and /wipe's delete resolve it here:
+# MEI_KUZU_DIR when set (not empty), else the config's kuzu.database_path.
+# Read on every call and never saved to config.yaml (Config.save writes the
+# kuzu section), like MEI_LOG_DIR for the log folder (Mei/core/run_logger.py,
+# logs_dir). The tests point both variables into each test's tmp_path
+# (tests/conftest.py). harness/mei_runner.py's --kuzu-dir sets MEI_KUZU_DIR
+# as well as the config, so it wins over an inherited MEI_KUZU_DIR.
+KUZU_DIR_ENV = "MEI_KUZU_DIR"
+
+
+def kuzu_database_path(config: Optional[Config] = None) -> str:
+    """The memory database's path: MEI_KUZU_DIR when set (not empty), else
+    kuzu.database_path of `config` (default: the live config)."""
+    return os.environ.get(KUZU_DIR_ENV) or (config or get_config()).kuzu.database_path

@@ -1,7 +1,7 @@
 import kuzu
 import threading
 from typing import Any, Optional
-from ...core.config import get_config
+from ...core.config import kuzu_database_path
 
 class KuzuConnection:
     def __init__(self, db_path : str):
@@ -30,7 +30,8 @@ def get_kuzu_connection() -> KuzuConnection:
     if _instance is None:
         with _init_lock:
             if _instance is None:
-                path = get_config().kuzu.database_path
+                # MEI_KUZU_DIR when set, else kuzu.database_path (1a-f6)
+                path = kuzu_database_path()
                 _instance = KuzuConnection(path)
     return _instance
 

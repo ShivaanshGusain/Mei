@@ -902,10 +902,11 @@ class MeiTUI(App):
         except Exception as e:
             trace.write(f"[yellow]Warning: Kùzu close: {e}[/yellow]")
 
-        # 4. Delete DB directory
-        from ..core.config import get_config
+        # 4. Delete DB directory (the one the connection opened: MEI_KUZU_DIR
+        # when set, else kuzu.database_path)
+        from ..core.config import kuzu_database_path
 
-        db_path = Path(get_config().kuzu.database_path)
+        db_path = Path(kuzu_database_path())
         try:
             shutil.rmtree(db_path, ignore_errors=True)
             trace.write(f"[green]Wiped {db_path}[/green]")

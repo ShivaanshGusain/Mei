@@ -56,8 +56,11 @@ def shell_step_refusal(domain: str, parameters) -> Optional[str]:
     A 'system' step that carries a shell command (parameters["command"], from
     the task breakdown or from a stored shell step that memory replays) needs
     run_shell_command. Its menu has no shell tool, and an unrelated tool that
-    ran would still pass, because verify_step has no check for 'system' steps.
-    The microplanner fails such a step before it asks the planner.
+    ran would still pass: check_step has no pass/fail check for 'system'
+    steps. (It would not be confirmed: since 1a-f4 a path a tool reported
+    confirms a step only if the tool also reports back everything else the
+    step asked for, and no path tool reports a command.) The microplanner
+    fails such a step before it asks the planner.
     """
     if shell_enabled() or domain != "system" or not isinstance(parameters, dict):
         return None

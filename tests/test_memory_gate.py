@@ -8,7 +8,10 @@
   was confirmed, and every failure counts.
 - A new goal's verified_total_count counts only a verified first attempt.
 - 1a-f4: a path the tool itself reported is checked in any step domain, so
-  the same call is not verified or not by Phi's domain label (F4, F10).
+  the same call is not verified or not by Phi's domain label (F4, F10);
+  outside the file branch only when it is the step's own planned path and the
+  tool reports back everything else the step asked for (F12: a
+  change_directory done for "run git status in <folder>" confirms nothing).
 
 Runs on any OS: evaluator.py, microplanner.py, episodic.py and procedural.py
 are the real code, loaded from their files with stand-ins for the Windows-only
@@ -504,28 +507,203 @@ def test_a_tool_that_reported_no_path_stays_unchecked_in_any_domain(evaluator, t
         assert evaluator.step_evidence(result, got[2], got[1])["level"] == "none"
 
 
-@pytest.mark.parametrize("domain", ["system", "app", "web", "input", "unknown"])
-def test_what_a_reported_path_shows_outside_the_file_domain(evaluator, tmp_path, domain):
+# Outside the file branch (1a-f4 review, F12), a reported path is evidence only
+# for the step's own planned path (parameters["path"], else its target; for a
+# destination the plan's destination first), and only when the tool's own
+# result reports back everything else the step asked for.
+OUTSIDE_FILE = ["system", "app", "window", "web", "input", "utility", "unknown", None, "FILE"]
+URL = "https://example.com/y.zip"
+
+
+@pytest.mark.parametrize("domain", OUTSIDE_FILE + ["file"])
+def test_a_reported_path_that_matches_the_plan_is_evidence_in_any_domain(evaluator, tmp_path, domain):
+    # Planned parameters as Phi writes them ({"path": ...}) or as a Tier 2
+    # replay carries them (the stored call's own parameters). The 'file' branch
+    # gives the same answers, so the domain label decides nothing here.
     folder = tmp_path / "work"; folder.mkdir()
+    kept = tmp_path / "kept.txt"; kept.write_text("x", encoding="utf-8")
     moved = tmp_path / "moved.txt"; moved.write_text("x", encoding="utf-8")
-    still_there = tmp_path / "kept.txt"; still_there.write_text("x", encoding="utf-8")
+    fetched = tmp_path / "y.zip"; fetched.write_bytes(b"zip")
+    gone = tmp_path / "gone.txt"
     ctx = Ctx(current_window=object(), current_window_title="", current_url="")
-    step = ns_step(domain)
-    cases = [  # (action, result, expected check_step result)
-        ("open_folder", ok(path=str(folder), opened_in_explorer=True, old_cwd="C:/", new_cwd=str(folder)),
-         (True, f"'{folder}' exists", True)),
-        ("read_file", ok(path=str(still_there), content="x"), (True, f"'{still_there}' exists", True)),
-        ("rename_or_move", ok(source=str(tmp_path / "a.txt"), destination=str(moved)),
-         (True, f"'{moved}' exists", True)),
-        ("delete_path", ok(path=str(tmp_path / "gone"), method="recycle_bin"),
-         (True, f"'{tmp_path / 'gone'}' no longer exists", True)),
-        # Contradicting paths are no evidence, and outside the file branch no failure either (as before).
-        ("delete_path", ok(path=str(still_there), method="recycle_bin"), (True, "Success", False)),
-        ("change_directory", ok(old_cwd="C:/", new_cwd=str(tmp_path / "missing")), (True, "Success", False)),
-        ("download_file", ok(url="https://x/y.zip", destination=str(tmp_path / "y.zip")), (True, "Success", False)),
+    cases = [  # (planned parameters, action, result, reason)
+        ({"path": str(folder)}, "change_directory", ok(old_cwd="C:/", new_cwd=str(folder)), f"'{folder}' exists"),
+        ({"path": str(folder)}, "open_folder",
+         ok(path=str(folder), opened_in_explorer=True, old_cwd="C:/", new_cwd=str(folder)), f"'{folder}' exists"),
+        ({"path": str(folder)}, "list_files", ok(path=str(folder), entries=[], count=0, truncated=False),
+         f"'{folder}' exists"),
+        ({"path": str(kept)}, "read_file", ok(path=str(kept), content="1: x"), f"'{kept}' exists"),
+        ({"path": str(gone)}, "delete_path", ok(path=str(gone), type="file", method="recycle_bin", recoverable=True),
+         f"'{gone}' no longer exists"),
+        ({"source": str(tmp_path / "a.txt"), "destination": str(moved)}, "rename_or_move",
+         ok(source=str(tmp_path / "a.txt"), destination=str(moved)), f"'{moved}' exists"),
+        ({"url": URL, "destination": str(fetched)}, "download_file",
+         ok(url=URL, destination=str(fetched), size_bytes=3, content_type="application/zip"), f"'{fetched}' exists"),
+        ({"url": URL, "path": str(fetched)}, "download_file",   # Phi's word for it: path
+         ok(url=URL, destination=str(fetched), size_bytes=3, content_type="application/zip"), f"'{fetched}' exists"),
     ]
-    for action, result, want in cases:
-        assert evaluator.check_step(step, result, ctx, action=action) == want, (domain, action)
+    for params, action, result, reason in cases:
+        step = ns_step(domain, parameters=params)
+        got = evaluator.check_step(step, result, ctx, action=action)
+        assert got == (True, reason, True), (domain, action, got)
+        assert evaluator.step_evidence(result, got[2], got[1])["level"] == "verified", (domain, action)
+
+
+@pytest.mark.parametrize("domain", OUTSIDE_FILE)
+def test_a_reported_path_that_the_plan_did_not_ask_for_is_no_evidence(evaluator, tmp_path, domain):
+    folder = tmp_path / "work"; folder.mkdir()
+    other = tmp_path / "other"; other.mkdir()
+    kept = tmp_path / "kept.txt"; kept.write_text("x", encoding="utf-8")
+    moved = tmp_path / "moved.txt"; moved.write_text("x", encoding="utf-8")
+    fetched = tmp_path / "y.zip"; fetched.write_bytes(b"zip")
+    cd = ok(old_cwd="C:/", new_cwd=str(folder))
+    download = ok(url=URL, destination=str(fetched), size_bytes=3, content_type="application/zip")
+    ctx = Ctx(current_window=object(), current_window_title="", current_url="")
+    cases = [  # (planned parameters, action, result)
+        ({}, "change_directory", cd),                                     # no planned path at all
+        (None, "change_directory", cd),
+        ({"path": str(other)}, "change_directory", cd),                   # another folder
+        ({"path": str(folder / "notes.txt")}, "change_directory", cd),
+        ({"path": "work"}, "change_directory", cd),                       # relative to another folder
+        ({"source": str(tmp_path / "a.txt"), "destination": str(tmp_path / "elsewhere.txt")}, "rename_or_move",
+         ok(source=str(tmp_path / "a.txt"), destination=str(moved))),
+        ({"source": str(tmp_path / "b.txt"), "destination": str(moved)}, "rename_or_move",   # moved another file
+         ok(source=str(tmp_path / "a.txt"), destination=str(moved))),
+        ({"url": "https://example.com/other.zip", "destination": str(fetched)}, "download_file", download),
+        ({"path": str(folder)}, "download_file", download),
+        # A move/download step's own paths, reached by a navigate tool: nothing moved or downloaded.
+        ({"source": str(kept), "destination": str(folder)}, "change_directory", cd),
+        ({"url": URL, "destination": str(folder)}, "change_directory", cd),
+        # Contradicting paths: no evidence, and outside the file branch no failure either (as before).
+        ({"path": str(kept)}, "delete_path", ok(path=str(kept), method="recycle_bin")),
+        ({"path": str(tmp_path / "missing")}, "change_directory", ok(old_cwd="C:/", new_cwd=str(tmp_path / "missing"))),
+        ({"url": URL, "destination": str(tmp_path / "z.zip")}, "download_file",
+         ok(url=URL, destination=str(tmp_path / "z.zip"))),
+    ]
+    for params, action, result in cases:
+        step = ns_step(domain, parameters=params)
+        assert evaluator.check_step(step, result, ctx, action=action) == (True, "Success", False), \
+            (domain, params, action)
+
+
+# What a step asks for besides its path (the keys Phi's prompt names - url,
+# query, text - and the ones the fast patterns and stored calls carry). A
+# change_directory or open_folder reports none of them back.
+@pytest.mark.parametrize("key, value", [
+    ("command", "git status"), ("command", ["git", "status"]), ("url", "https://example.com"),
+    ("query", "lofi"), ("text", "hello"), ("keys", ["ctrl", "s"]), ("hotkey", "ctrl+s"),
+    ("content", "x = 1"), ("direction", "down"), ("is_dir", True), ("is_dir", False), ("app_name", "notepad"),
+    ("seconds", 3),
+])
+@pytest.mark.parametrize("domain", ["system", "unknown"])
+def test_a_step_that_asks_for_more_than_a_path_is_not_confirmed_by_one(evaluator, tmp_path, domain, key, value):
+    folder = tmp_path / "work"; folder.mkdir()
+    step = ns_step(domain, parameters={"path": str(folder), key: value})
+    for action, result in (("change_directory", ok(old_cwd="C:/", new_cwd=str(folder))),
+                           ("open_folder", ok(path=str(folder), opened_in_explorer=True, new_cwd=str(folder)))):
+        got = evaluator.check_step(step, result, None, action=action)
+        assert got == (True, "Success", False), (key, action, got)
+        assert evaluator.step_evidence(result, got[2], got[1])["level"] == "none"
+
+
+def test_empty_parameters_ask_for_nothing(evaluator, tmp_path):
+    folder = tmp_path / "work"; folder.mkdir()
+    step = ns_step("system", parameters={"path": str(folder), "command": None, "text": "  ", "keys": [], "query": {}})
+    got = evaluator.check_step(step, ok(old_cwd="C:/", new_cwd=str(folder)), None, action="change_directory")
+    assert got == (True, f"'{folder}' exists", True)
+
+
+def test_parameters_that_are_not_a_dict_confirm_nothing(evaluator, tmp_path):
+    folder = tmp_path / "work"; folder.mkdir()
+    cd = ok(old_cwd="C:/", new_cwd=str(folder))
+    step = ns_step("system", target=str(folder))
+    step.parameters = ["cd", str(folder)]
+    assert evaluator.check_step(step, cd, None, action="change_directory") == (True, "Success", False)
+    step.parameters = None       # nothing asked besides the target
+    assert evaluator.check_step(step, cd, None, action="change_directory") == (True, f"'{folder}' exists", True)
+
+
+def test_the_target_is_the_planned_path_when_the_parameters_name_none(evaluator, tmp_path):
+    folder = tmp_path / "work"; folder.mkdir()
+    cd = ok(old_cwd="C:/", new_cwd=str(folder))
+    assert evaluator.check_step(ns_step("system", target=str(folder)), cd, None, action="change_directory") \
+        == (True, f"'{folder}' exists", True)
+    # parameters["path"] comes first, as in the file branch: a target that matches does not help.
+    planned_elsewhere = ns_step("system", target=str(folder), parameters={"path": str(tmp_path / "other")})
+    assert evaluator.check_step(planned_elsewhere, cd, None, action="change_directory") == (True, "Success", False)
+    for target in ("Desktop", "work", "User Desktop", ""):
+        assert evaluator.check_step(ns_step("system", target=target), cd, None, action="change_directory") \
+            == (True, "Success", False), target
+
+
+def test_the_planned_path_is_compared_after_normalising(evaluator, tmp_path):
+    folder = tmp_path / "work"; folder.mkdir()
+    cd = ok(old_cwd="C:/", new_cwd=str(folder))
+    for planned in (str(folder) + "/", str(tmp_path / "work" / "." / "sub" / ".."), str(tmp_path) + "//work"):
+        got = evaluator.check_step(ns_step("system", parameters={"path": planned}), cd, None, action="change_directory")
+        assert got == (True, f"'{folder}' exists", True), planned
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path spelling (normcase folds case and slashes)")
+def test_the_recorded_spelling_matches_on_windows(evaluator, tmp_path):
+    # Phi plans "C:/Users/Asus/Desktop"; change_directory reports "C:\\Users\\Asus\\Desktop".
+    folder = tmp_path / "Desktop"; folder.mkdir()
+    cd = ok(old_cwd="C:\\", new_cwd=str(folder))
+    for planned in (str(folder).replace("\\", "/"), str(folder).upper(), str(folder).lower().replace("\\", "/")):
+        got = evaluator.check_step(ns_step("system", parameters={"path": planned}), cd, None, action="change_directory")
+        assert got == (True, f"'{folder}' exists", True), planned
+
+
+@pytest.mark.parametrize("domain", ["system", "file"])
+def test_a_relative_reported_path_is_shown_absolute_in_the_reason(evaluator, tmp_path, monkeypatch, domain):
+    (tmp_path / "Desktop").mkdir()
+    monkeypatch.chdir(tmp_path)
+    step = ns_step(domain, parameters={"path": "Desktop"})
+    got = evaluator.check_step(step, ok(old_cwd="C:/", new_cwd="Desktop"), None, action="change_directory")
+    assert got == (True, f"'{tmp_path / 'Desktop'}' exists", True)
+
+
+# F12 (T8 planner probe, 2026-12-16): for "run git status in
+# C:/Users/Asus/Projects/Mei" the planner picked change_directory to that
+# folder. 1a-f4 as first built stored that as a verified step, so the episode
+# would have been admitted as verified and exported as training data.
+GIT_STEP = "run git status in the project folder"
+
+
+@pytest.mark.parametrize("parameters", [
+    {},                                   # as recorded: no parameters, no target
+    {"command": "git status"},            # with the command (the shell on)
+    {"command": "git status", "path": "<proj>"},   # the folder matches, the command never ran
+])
+def test_a_navigate_call_for_a_command_step_is_not_evidence(evaluator, tmp_path, parameters):
+    proj = tmp_path / "Mei"; proj.mkdir()
+    params = {k: (str(proj) if v == "<proj>" else v) for k, v in parameters.items()}
+    step = IntentStep(step_id=1, description=GIT_STEP, expected_output="git status output is shown",
+                      domain="system", parameters=params)
+    result = ActionResult(success=True, method_used="context", data={"old_cwd": "C:/", "new_cwd": str(proj)})
+    got = evaluator.check_step(step, result, None, action="change_directory")
+    assert got == (True, "Success", False)
+    evidence = evaluator.step_evidence(result, got[2], got[1])
+    assert evidence["level"] == "none"
+    assert evaluator.attempt_is_verified([{"evidence": evidence}], failed=False) is False
+
+
+@pytest.mark.parametrize("shell, parameters", [("", {}), ("1", {"command": "git status"})])
+def test_a_command_step_done_by_change_directory_is_not_stored_verified(mp, monkeypatch, tmp_path, shell, parameters):
+    # The real microplanner: with the shell off a step that carries the command
+    # is refused before planning, so the shell-on case is the one that runs.
+    monkeypatch.setenv("MEI_ENABLE_SHELL", shell)
+    monkeypatch.setattr(mp.mod, "build_step_prompt", lambda s, c: ("PROMPT", RECORDED_MENU))
+    proj = tmp_path / "Mei"; proj.mkdir()
+    step = IntentStep(step_id=1, description=GIT_STEP, expected_output="git status output is shown",
+                      domain="system", parameters=parameters)
+    call = {"action": "change_directory", "parameters": {"path": str(proj)}}
+    executor = ScriptedExecutor(change_directory=lambda: ok(old_cwd="C:/", new_cwd=str(proj)))
+    assert run(mp, [(step, call)], executor) is True
+    (episode,) = mp.episodes
+    assert episode["verified"] is False
+    assert [sr["evidence"]["level"] for sr in episode["step_results"]] == ["none"]
+    assert [d["evidence"] for d in executed(mp)] == ["none"]
 
 
 def test_the_domain_checks_still_decide_ok_or_fail(evaluator, tmp_path):

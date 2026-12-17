@@ -31,10 +31,11 @@ from textual.widgets import DataTable, Footer, Header, Static, TextArea, Tree
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _db_path() -> str:
-    """Pull DB path from shared config, never a hardcoded string."""
+    """Pull DB path from shared config, never a hardcoded string (MEI_KUZU_DIR
+    when set, as for every open of the memory database)."""
     try:
-        from ..core.config import get_config
-        return get_config().kuzu.database_path
+        from ..core.config import kuzu_database_path
+        return kuzu_database_path()
     except Exception:
         return "data/kuzu_memory"
 

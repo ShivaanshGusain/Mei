@@ -18,8 +18,9 @@ from pathlib import Path
 
 import pytest
 
+from Mei.core import config as config_mod
 from Mei.core import run_logger
-from Mei.core.config import get_config
+from Mei.core.config import get_config, kuzu_database_path
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -42,8 +43,27 @@ def elsewhere(monkeypatch, tmp_path):
 
 def test_each_test_gets_its_own_log_folder_and_database(tmp_path):
     assert os.environ["MEI_LOG_DIR"] == str(tmp_path / "logs")
+    assert os.environ["MEI_KUZU_DIR"] == str(tmp_path / "data" / "kuzu_memory")
     assert get_config().kuzu.database_path == str(tmp_path / "data" / "kuzu_memory")
+    assert kuzu_database_path() == str(tmp_path / "data" / "kuzu_memory")
     assert run_logger.logs_dir() == tmp_path / "logs"
+
+
+def test_mei_kuzu_dir_comes_before_the_config_and_is_never_saved(monkeypatch, tmp_path):
+    cfg = config_mod.Config()
+    cfg.kuzu.database_path = "data/kuzu_memory"
+    monkeypatch.delenv("MEI_KUZU_DIR")
+    assert kuzu_database_path(cfg) == "data/kuzu_memory"
+    monkeypatch.setenv("MEI_KUZU_DIR", "")
+    assert kuzu_database_path(cfg) == "data/kuzu_memory"
+    monkeypatch.setenv("MEI_KUZU_DIR", str(tmp_path / "elsewhere"))
+    assert kuzu_database_path(cfg) == str(tmp_path / "elsewhere")
+    # Mei saves its live config (web/session.py, when it finds a browser): the
+    # override must not end up in config.yaml.
+    path = tmp_path / "config.yaml"
+    cfg.save(str(path))
+    assert "elsewhere" not in path.read_text(encoding="utf-8")
+    assert config_mod.Config.load(str(path)).kuzu.database_path == "data/kuzu_memory"
 
 
 def test_logs_dir_defaults_to_logs(monkeypatch):
@@ -114,6 +134,38 @@ def test_the_memory_database_is_the_test_one(monkeypatch, tmp_path, elsewhere):
     # The route test_step_prompt.py took: build_step_prompt -> the preferences.
     assert preference.get_preferences_for_prompt() == ""
     assert kuzu.opened == [str(tmp_path / "data" / "kuzu_memory")]
+
+
+def test_a_config_loaded_again_still_opens_the_test_database(monkeypatch, tmp_path, elsewhere):
+    # MeiTUI._bootstrap_agent and harness/mei_runner.py call init_config(),
+    # which replaces the config object conftest.py patched (1a-f6 review): a
+    # full-TUI test would have opened the config.yaml's database.
+    monkeypatch.setattr(config_mod, "_config", config_mod._config)   # put back after the test
+    real = elsewhere / "data" / "kuzu_memory"
+    (elsewhere / "config.yaml").write_text(f"kuzu:\n  database_path: {real.as_posix()}\n", encoding="utf-8")
+    loaded = config_mod.init_config()
+    assert get_config() is loaded and loaded.kuzu.database_path == real.as_posix()
+    assert kuzu_database_path() == str(tmp_path / "data" / "kuzu_memory")
+    kuzu = FakeKuzu()
+    monkeypatch.setitem(sys.modules, "kuzu", kuzu)
+    connection = _load(monkeypatch, "Mei.memory.graph.connection", "Mei/memory/graph/connection.py")
+    assert connection.get_kuzu_connection() is connection.get_kuzu_connection()
+    assert kuzu.opened == [str(tmp_path / "data" / "kuzu_memory")]
+    assert not real.parent.exists()
+
+
+def test_the_runners_kuzu_dir_wins_over_an_inherited_one(monkeypatch, tmp_path):
+    from harness import mei_runner
+    monkeypatch.setenv("MEI_KUZU_DIR", str(tmp_path / "inherited"))   # put back after the test
+    run_db = str(tmp_path / "run" / "kuzu_memory")
+    cfg = config_mod.Config()
+    mei_runner.use_memory(cfg, "fresh", run_db)
+    assert cfg.kuzu.database_path == run_db and kuzu_database_path(cfg) == run_db
+    real = config_mod.Config()
+    mei_runner.use_memory(real, "real", None)
+    assert real.kuzu.database_path == "data/kuzu_memory" and kuzu_database_path(real) == run_db
+    with pytest.raises(SystemExit):
+        mei_runner.use_memory(config_mod.Config(), "fresh", None)
 
 
 # Last in this file: the stand-in modules stay in sys.modules until it ends.

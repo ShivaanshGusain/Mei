@@ -115,7 +115,7 @@ def mei(monkeypatch):
         "Mei.perception": _pkg("Mei.perception"),
         "Mei.perception.System": _pkg("Mei.perception.System"),
         "Mei.perception.System.windows": _mod("Mei.perception.System.windows", WindowManager=object),
-        "Mei.memory.graph": _mod("Mei.memory.graph", __path__=[], find_matching_goal=lambda *a: None,
+        "Mei.memory.graph": _mod("Mei.memory.graph", __path__=[], find_matching_goal=lambda *a, **k: None,
                                  get_procedure=lambda gid: []),
         "Mei.memory.graph.procedural": _mod("Mei.memory.graph.procedural",
                                             update_goal_stats=lambda gid, **kw: stats.append((gid, kw))),

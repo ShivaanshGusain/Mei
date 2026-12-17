@@ -29,6 +29,20 @@ import time
 import traceback
 
 
+def use_memory(config, memory: str, kuzu_dir) -> None:
+    """--memory fresh: the run's own database at --kuzu-dir (required).
+    MEI_KUZU_DIR outranks the config wherever the database is opened
+    (Mei/core/config.py, kuzu_database_path), so it is set too: this explicit
+    choice wins over a MEI_KUZU_DIR inherited from the caller."""
+    if memory != "fresh":
+        return
+    if not kuzu_dir:
+        raise SystemExit("--memory fresh requires --kuzu-dir")
+    from Mei.core.config import KUZU_DIR_ENV
+    config.kuzu.database_path = kuzu_dir
+    os.environ[KUZU_DIR_ENV] = kuzu_dir
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--command", required=True)
@@ -62,10 +76,7 @@ def main() -> None:
         from Mei.core.events import EventType, emit, get_event_bus
 
         config = init_config()
-        if args.memory == "fresh":
-            if not args.kuzu_dir:
-                raise SystemExit("--memory fresh requires --kuzu-dir")
-            config.kuzu.database_path = args.kuzu_dir
+        use_memory(config, args.memory, args.kuzu_dir)
 
         get_event_bus().subscribe_all(
             lambda e: record("mei_event", event=e.type.name, source=e.source, data=e.data))

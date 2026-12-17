@@ -210,49 +210,41 @@ def test_a_timeout_closes_the_dialog():
     assert screens == ["Screen"] and pending == {}, "the dialog closed itself; the UI answers again"
 
 
-def test_a_timeout_under_another_dialog_closes_it_when_shown_again():
-    app = make_host()
-
-    async def run():
-        async with app.run_test() as pilot:
-            t, out = ask_in_background(lambda: app._confirmer(request(timeout_s=0.5)))
-            assert await until(pilot, dialog_up(app))
-            app.push_screen(Other())
-            assert await until(pilot, lambda: not t.is_alive())
-            await pilot.pause(0.2)
-            under = stack(app)
-            app.pop_screen()
-            await until(pilot, lambda: len(app.screen_stack) == 1, seconds=2.0)
-            return out, under, stack(app)
-
-    out, under, after = asyncio.run(run())
-    assert out == [perm.TIMEOUT]
-    assert under == ["Screen", "ActionConfirmScreen", "Other"], "the other dialog was not closed by mistake"
-    assert after == ["Screen"]
-
-
 class FakeClock:
-    """permission.py's `time`, with a monotonic clock the test moves."""
-    now = 0.0
+    """permission.py's `time`, with a monotonic clock the test moves. It counts
+    monotonic() calls: BlockingConfirmer reads it once for its deadline (after
+    the dialog request is posted) and once per turn of its wait loop."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.calls = 0
 
     def monotonic(self):
+        self.calls += 1
         return self.now
 
     def __getattr__(self, name):
         return getattr(time, name)
 
 
-@pytest.mark.parametrize("loop_turns_before_click", [0, 1])
-def test_a_click_racing_the_timeout_close_does_not_crash(monkeypatch, loop_turns_before_click):
-    # As in production (Phase 1a-f6, F1): BlockingConfirmer decides TIMEOUT
-    # first and only then posts ConfirmActionClose (its only producer); a click
-    # on "Allow once" arrives after that. The app and the dialog have message
-    # queues of their own, so either may be handled first: with the click
-    # posted before the loop runs again it usually is, after one turn of the
-    # loop the close usually is and the click finds the dialog closed. In both
-    # orders the worker's answer stays TIMEOUT and only the dialog closes:
-    # dismissing twice would pop a screen that is not the dialog
-    # (ScreenStackError with one screen left) and end the TUI.
+def time_out(clock, req, t, turns=20):
+    """Let the waiting worker's deadline pass, and block (the event loop too)
+    until it has decided and posted the close. The clock moves only once the
+    worker has read its deadline and is in its wait loop (2 reads), and again
+    on every turn, so a deadline read late can't leave it waiting."""
+    end = time.monotonic() + 5.0
+    while clock.calls < 2 and time.monotonic() < end:
+        time.sleep(0.01)
+    for _ in range(turns):
+        clock.now += req.timeout_s + 1.0
+        t.join(0.3)
+        if not t.is_alive():
+            break
+
+
+def test_a_timeout_under_another_dialog_closes_it_when_shown_again(monkeypatch):
+    # Timing-robust (1a-f review): the deadline passes only once the other
+    # dialog is on top (a real 0.5 s timeout could end before it was pushed).
     clock = FakeClock()
     monkeypatch.setattr(perm, "time", clock)
     app = make_host()
@@ -263,19 +255,77 @@ def test_a_click_racing_the_timeout_close_does_not_crash(monkeypatch, loop_turns
             t, out = ask_in_background(lambda: app._confirmer(req))
             assert await until(pilot, dialog_up(app))
             dialog = app.screen
+            app.push_screen(Other())
+            assert await until(pilot, lambda: isinstance(app.screen, Other))
+            time_out(clock, req, t)
+            decided = (list(out), t.is_alive())
+            assert await until(pilot, lambda: dialog.expired), "the close was handled under the other dialog"
+            under = stack(app)
+            app.pop_screen()
+            await until(pilot, lambda: len(app.screen_stack) == 1, seconds=2.0)
+            return decided, under, stack(app), dict(app._action_confirms)
+
+    decided, under, after, pending = asyncio.run(run())
+    assert decided == ([perm.TIMEOUT], False)
+    assert under == ["Screen", "ActionConfirmScreen", "Other"], "the other dialog was not closed by mistake"
+    assert after == ["Screen"] and pending == {}
+
+
+@pytest.mark.parametrize("loop_turns_before_click, order", [
+    (0, ["click (dialog active)", "close"]),
+    (1, ["close", "click (dialog closed)"]),
+])
+def test_a_click_racing_the_timeout_close_does_not_crash(monkeypatch, loop_turns_before_click, order):
+    # As in production (Phase 1a-f6, F1): BlockingConfirmer decides TIMEOUT
+    # first and only then posts ConfirmActionClose (its only producer); a click
+    # on "Allow once" arrives after that. The app and the dialog have message
+    # queues of their own. The close is posted from the worker thread (it is
+    # queued when the loop next runs), the click on the loop thread: posted
+    # before the loop runs again, the click is handled first; after one turn
+    # of the loop, the close is, and the click finds the dialog closed. The
+    # handlers record which order ran. In both orders the worker's answer
+    # stays TIMEOUT and only the dialog closes: dismissing twice would pop a
+    # screen that is not the dialog (ScreenStackError with one screen left)
+    # and end the TUI.
+    from Mei.cli.tui import ActionConfirmScreen
+    arm_delay(monkeypatch, NEVER)    # no arming timer firing during the race
+    clock = FakeClock()
+    monkeypatch.setattr(perm, "time", clock)
+    app = make_host()
+    handled = []
+    on_close, on_pressed = type(app).on_confirm_action_close, ActionConfirmScreen.on_button_pressed
+
+    def close_spy(self, msg):
+        handled.append("close")
+        return on_close(self, msg)
+
+    def pressed_spy(self, event):
+        handled.append("click (dialog active)" if self.is_active else "click (dialog closed)")
+        return on_pressed(self, event)
+
+    monkeypatch.setattr(type(app), "on_confirm_action_close", close_spy)
+    monkeypatch.setattr(ActionConfirmScreen, "on_button_pressed", pressed_spy)
+
+    async def run():
+        async with app.run_test() as pilot:
+            req = request()
+            t, out = ask_in_background(lambda: app._confirmer(req))
+            assert await until(pilot, dialog_up(app))
+            await pilot.pause()   # the dialog has settled: no message of its own pending
+            dialog = app.screen
             allow = dialog.query_one("#allow", Button)
-            clock.now += req.timeout_s + 1.0   # the deadline passes
-            t.join(5)   # blocks the event loop: the worker decides and posts the close, nothing is handled
+            time_out(clock, req, t)   # blocks the loop: the worker decides and posts the close, nothing is handled
             decided = (list(out), t.is_alive())
             for _ in range(loop_turns_before_click):
                 await asyncio.sleep(0)
             dialog.post_message(Button.Pressed(allow))   # the late click
-            await until(pilot, lambda: len(app.screen_stack) == 1, seconds=2.0)
+            await until(pilot, lambda: len(handled) >= 2 and len(app.screen_stack) == 1, seconds=2.0)
             await pilot.pause(0.2)
             return decided, out, stack(app), dict(app._action_confirms)
 
     decided, out, screens, pending = asyncio.run(run())
     assert decided == ([perm.TIMEOUT], False), "the worker decided before the click arrived"
+    assert handled == order, "the race ran in the order this case is about"
     assert out == [perm.TIMEOUT], "the late click changes nothing"
     assert screens == ["Screen"] and pending == {}
 

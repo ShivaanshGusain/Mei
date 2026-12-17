@@ -6,13 +6,6 @@ from ...core.config import ActionResult, VerifyResult
 from ...action.context import ExecutionContext
 from ..fs_request import requested_fs_type, CREATE_TOOL_TYPES, LEGACY_CREATE_TOOL, FOLDER, FILE
 
-# Domains verify_step() actually has a real, domain-specific check for.
-# "utility"/"input"/"unknown" steps (e.g. wait, hotkey) fall through to the
-# trivial "nothing to check, assume ok" case below and are not, by themselves,
-# evidence that the user's goal was achieved (1a-f4: a path their tool itself
-# reported still is, in any domain; see check_step).
-_VERIFIABLE_DOMAINS = {"app", "window", "web", "file"}
-
 # A tool verifier's positive verdict confirms a step only at this confidence:
 # the same bar as Mei/action/verification.BLOCKING_CONFIDENCE for negatives
 # (not imported: tests load this module with Mei.action stubbed; a test
@@ -42,10 +35,6 @@ def attempt_is_verified(step_results: List[Dict[str, Any]], failed: bool) -> boo
     return True if failed else sequence_has_verified_evidence(step_results)
 
 
-def is_verifiable_domain(domain: str) -> bool:
-    """Whether verify_step() has a real, domain-specific check for `domain`."""
-    return domain in _VERIFIABLE_DOMAINS
-
 def _check_created(step: IntentStep, action: str, result: ActionResult) -> Tuple[bool, str, bool]:
     """A create tool's step passes only if the path exists AND is the type the
     step asked for. "Asked" is read from the step's own text (fs_request), so a
@@ -71,26 +60,98 @@ def _check_created(step: IntentStep, action: str, result: ActionResult) -> Tuple
     return (True, f"'{resolved}' exists", True)
 
 
-def _reported_path_seen(result: ActionResult) -> Optional[str]:
+# Step parameters whose values are paths: compared as paths (after
+# normcase(abspath(...))), every other parameter as a value.
+_PATH_PARAMETERS = ("path", "source", "destination")
+
+
+def _same_path(a: Any, b: Any) -> bool:
+    """Whether two reported/planned values name the same path. Anything that
+    is not a non-empty string names no path."""
+    if not (isinstance(a, str) and a.strip() and isinstance(b, str) and b.strip()):
+        return False
+    try:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    except (TypeError, ValueError):
+        return False
+
+
+def _has_value(value: Any) -> bool:
+    """A parameter asks for something unless it is None, blank or empty."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict, set)):
+        return bool(value)
+    return True
+
+
+def _echoed(key: str, value: Any, data: Dict[str, Any]) -> bool:
+    """Whether the tool's own result reports the step's parameter `key` with
+    the same value (download_file reports its url, rename_or_move its source)."""
+    if key not in data:
+        return False
+    got = data[key]
+    if key in _PATH_PARAMETERS:
+        return _same_path(value, got)
+    if isinstance(value, str) and isinstance(got, str):
+        return value.strip() == got.strip()
+    try:
+        return bool(value == got)
+    except Exception:
+        return False
+
+
+def _matches_the_plan(step: IntentStep, data: Dict[str, Any], reported: str,
+                      planned_keys: Tuple[str, ...]) -> bool:
+    """1a-f4 review (F12): outside the file branch a path the tool reported
+    confirms the step only if it is the step's own planned path - the first
+    of `planned_keys` in its parameters that is a non-empty string, else its
+    target - and every other parameter the step carries is reported back by
+    the tool with the same value. A step that asks for a command, url, query,
+    text or keys the tool did not report is not confirmed by a path: the
+    planner's change_directory for "run git status in <folder>" ran no command."""
+    params = getattr(step, "parameters", None)
+    if not params:
+        params = {}
+    elif not isinstance(params, dict):
+        return False          # an ask in a shape nothing can account for
+    used = next((k for k in planned_keys
+                 if isinstance(params.get(k), str) and params[k].strip()), None)
+    planned = params[used] if used else getattr(step, "target", None)
+    if not _same_path(reported, planned):
+        return False
+    return all(_echoed(k, v, data) for k, v in params.items() if k != used and _has_value(v))
+
+
+def _reported_path_seen(step: IntentStep, result: ActionResult) -> Optional[str]:
     """What the disk shows for a path the tool itself reported (1a-f4), as a
     check reason, or None when that confirms nothing. The same keys, order and
     reasons as the file branch of check_step: a delete (method recycle_bin) is
     confirmed when its path is gone, a move or download when its destination
-    exists, any other tool when its path, else its new_cwd, exists. Only
-    evidence: a path that contradicts the tool does not fail the step here."""
+    exists, any other tool when its path, else its new_cwd, exists - and, as
+    the file branch does not require, only when that path is the step's own
+    planned path and the tool accounts for the rest of what the step asked
+    (_matches_the_plan; a destination is compared with the plan's
+    destination, else its path). Only evidence: a path that contradicts the
+    tool or the plan does not fail the step here."""
     data = result.data if isinstance(result.data, dict) else {}
     if data.get("method") == "recycle_bin":
         gone = data.get("path")
-        if isinstance(gone, str) and gone and not os.path.exists(gone):
+        if (isinstance(gone, str) and gone and not os.path.exists(gone)
+                and _matches_the_plan(step, data, gone, ("path",))):
             return f"'{gone}' no longer exists"
         return None
     if data.get("destination"):
         dest = data["destination"]
-        if isinstance(dest, str) and os.path.exists(dest):
+        if (isinstance(dest, str) and os.path.exists(dest)
+                and _matches_the_plan(step, data, dest, ("destination", "path"))):
             return f"'{dest}' exists"
         return None
     reported = data.get("path") or data.get("new_cwd")
-    if isinstance(reported, str) and reported and os.path.exists(reported):
+    if (isinstance(reported, str) and reported and os.path.exists(reported)
+            and _matches_the_plan(step, data, reported, ("path",))):
         return f"'{os.path.abspath(reported)}' exists"
     return None
 
@@ -102,9 +163,12 @@ def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext
     Step 2: A create tool (by `action`, whatever the step's domain) must have
             made the type the step asked for (1a.8).
     Step 3: Check domain-specific verification signals.
-    Step 4: If no domain-specific check applies, a path the tool itself
-            reported is checked, whatever the step's domain (1a-f4); otherwise
-            return (True, "Success")
+    Step 4: If no domain-specific check applies (any domain but 'file',
+            whose branch checks the reported path itself), a path the tool
+            itself reported confirms the step when it is the step's own
+            planned path and the tool accounts for the rest of what the step
+            asked (1a-f4, _reported_path_seen); otherwise return
+            (True, "Success")
 
     Returns (ok, reason, checked). `checked` is True only when a real
     inspection ran (1a.6): a pass with checked=False means "nothing
@@ -127,8 +191,9 @@ def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext
         # check if current_window is not None
         if not context.current_window:
             return (False, "No active window found after app operation", True)
-        # A passing app step falls through to "not checked": the current
-        # window may be left over from an earlier step, so it is no evidence.
+        # A passing app step falls through to step 4: the current window may
+        # be left over from an earlier step, so it is no evidence; only a path
+        # the tool reported for the step's own planned path could confirm it.
             
     elif domain == "window":
         if step.target:
@@ -190,7 +255,10 @@ def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext
     # 1a-f4 (F4/F10): what ran decides the evidence, not the step's domain
     # label. change_directory's new_cwd counted in a 'file' step and not in a
     # 'system' one, so the same command was stored verified or not at random.
-    seen = _reported_path_seen(result)
+    # Only for the step's own planned path, and only when the tool accounts
+    # for everything else the step asked (F12: a change_directory that ran
+    # for "run git status in <folder>" confirms nothing).
+    seen = _reported_path_seen(step, result)
     if seen:
         return (True, seen, True)
     return (True, "Success", False)

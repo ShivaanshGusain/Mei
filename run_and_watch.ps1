@@ -22,6 +22,12 @@ violation, abort, ...). It is removed at exit when empty. On Windows it can
 also catch an access violation that was handled and the run went on, so a
 non-empty one is a lead, not proof of a crash. The summary below names it.
 
+When MEI_LOG_DIR is set (not empty) in this shell, Mei writes its logs there
+instead of logs/ (Mei/core/run_logger.py), so this script creates, watches
+and summarises that folder instead, and puts its own hang dumps and Procmon
+trace there too. A relative MEI_LOG_DIR is relative to the repo root, as for
+Mei, which starts there.
+
 It can also optionally drive Sysinternals Process Monitor for OS-level
 "what process/file/registry activity happened" tracing, and ProcDump for a
 full memory dump as a heavier fallback if py-spy's dumps aren't enough -- both
@@ -65,19 +71,32 @@ if (-not (Get-Command py-spy -ErrorAction SilentlyContinue)) {
     & $python -m pip install py-spy
 }
 
-New-Item -ItemType Directory -Force -Path "logs" | Out-Null
-New-Item -ItemType Directory -Force -Path "logs\hang_dumps" | Out-Null
+# Mei's log folder: MEI_LOG_DIR when set (not empty), else logs (relative to
+# Mei's working folder, which is this one); see run_logger.logs_dir().
+$logDir = "logs"
+if ($env:MEI_LOG_DIR) {
+    $logDir = $env:MEI_LOG_DIR
+    Write-Host "MEI_LOG_DIR is set: using $logDir instead of logs" -ForegroundColor Cyan
+}
+$hangDir = Join-Path $logDir "hang_dumps"
+function Get-FullPath([string]$p) {
+    if ([System.IO.Path]::IsPathRooted($p)) { return $p }
+    return (Join-Path $root $p)
+}
+
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+New-Item -ItemType Directory -Force -Path $hangDir | Out-Null
 
 # ---- 1. Optional: Process Monitor for OS-level activity tracing -------------
 # Download Sysinternals Suite and point this at Procmon64.exe to enable.
 # Left disabled by default (path won't exist) rather than guessing your setup.
 $procmonPath = "C:\Sysinternals\Procmon64.exe"
-$procmonTrace = "logs\procmon_{0}.pml" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+$procmonTrace = Join-Path $logDir ("procmon_{0}.pml" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
 $procmonProc = $null
 if (Test-Path $procmonPath) {
     Write-Host "Starting Process Monitor -> $procmonTrace" -ForegroundColor Cyan
     $procmonProc = Start-Process -FilePath $procmonPath `
-        -ArgumentList "/AcceptEula", "/Quiet", "/Minimized", "/BackingFile", (Join-Path $root $procmonTrace) `
+        -ArgumentList "/AcceptEula", "/Quiet", "/Minimized", "/BackingFile", (Get-FullPath $procmonTrace) `
         -PassThru
 } else {
     Write-Host "Process Monitor not found at $procmonPath -- skipping OS-level tracing. (Download Sysinternals Suite and edit `$procmonPath in this script to enable.)" -ForegroundColor DarkYellow
@@ -120,13 +139,13 @@ $sideLogs = '_(stacks|crash)\.log$'
 $logFile = $null
 for ($i = 0; $i -lt 20 -and -not $logFile; $i++) {
     Start-Sleep -Seconds 1
-    $candidate = Get-ChildItem "logs\run_*.log" -ErrorAction SilentlyContinue |
+    $candidate = Get-ChildItem (Join-Path $logDir "run_*.log") -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -ge $startBefore -and $_.Name -notmatch $sideLogs } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($candidate) { $logFile = $candidate.FullName }
 }
 if (-not $logFile) {
-    Write-Warning "Could not find a logs\run_*.log file yet -- the watchdog will keep looking as it polls."
+    Write-Warning "Could not find a $(Join-Path $logDir 'run_*.log') file yet -- the watchdog will keep looking as it polls."
 }
 Write-Host "Watching log: $logFile"
 Write-Host "Stall threshold: ${StallSeconds}s (checked every ${PollSeconds}s). Ctrl+C stops watching; Mei keeps running."
@@ -139,7 +158,7 @@ try {
         Start-Sleep -Seconds $PollSeconds
 
         if (-not $logFile) {
-            $candidate = Get-ChildItem "logs\run_*.log" -ErrorAction SilentlyContinue |
+            $candidate = Get-ChildItem (Join-Path $logDir "run_*.log") -ErrorAction SilentlyContinue |
                 Where-Object { $_.LastWriteTime -ge $startBefore -and $_.Name -notmatch $sideLogs } |
                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($candidate) { $logFile = $candidate.FullName }
@@ -151,7 +170,7 @@ try {
 
         if ($quietFor.TotalSeconds -ge $StallSeconds) {
             $dumpCount++
-            $dumpPath = "logs\hang_dumps\hang_{0}_{1}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"), $dumpCount
+            $dumpPath = Join-Path $hangDir ("hang_{0}_{1}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"), $dumpCount)
             Write-Host "No output for $([int]$quietFor.TotalSeconds)s -- capturing py-spy dump #$dumpCount -> $dumpPath" -ForegroundColor Red
             try {
                 & py-spy dump --pid $meiProc.Id *> $dumpPath
@@ -164,10 +183,10 @@ try {
             # so this is a "py-spy wasn't enough" fallback, not the default.
             if ($useProcdump -and -not $procdumpTaken) {
                 $procdumpTaken = $true
-                $dmpPath = "logs\hang_dumps\mei-hang_{0}.dmp" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+                $dmpPath = Join-Path $hangDir ("mei-hang_{0}.dmp" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
                 Write-Host "Also capturing a full ProcDump memory dump -> $dmpPath (this can take a while and produce a large file)" -ForegroundColor Red
                 try {
-                    & $procdumpPath -ma $meiProc.Id (Join-Path $root $dmpPath)
+                    & $procdumpPath -ma $meiProc.Id (Get-FullPath $dmpPath)
                 } catch {
                     Write-Warning "ProcDump failed: $_. Try re-running this script as Administrator."
                 }
@@ -197,10 +216,10 @@ try {
     if ($crashGuess -and (Test-Path $crashGuess) -and (Get-Item $crashGuess -ErrorAction SilentlyContinue).Length -gt 0) {
         Write-Host "Crash trace:      $crashGuess  (faulthandler -- the crashing thread's Python stack)" -ForegroundColor Red
     }
-    Get-ChildItem "logs\hang_dumps\hang_*.log" -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem (Join-Path $hangDir "hang_*.log") -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Host "py-spy dump:      $($_.FullName)"
     }
-    Get-ChildItem "logs\hang_dumps\mei-hang_*.dmp" -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem (Join-Path $hangDir "mei-hang_*.dmp") -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Host "ProcDump memory:  $($_.FullName)"
     }
     if (Test-Path $procmonTrace) {

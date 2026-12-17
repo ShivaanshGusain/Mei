@@ -21,6 +21,9 @@ overwritten.
 logs/ is relative to the working directory; MEI_LOG_DIR moves it (Phase
 1a-f6: the tests point it into each test's temporary folder). The execution
 logger (Mei/action/debug/logger.py) writes its execution_*.json there too.
+Mei's memory database has the same kind of override, MEI_KUZU_DIR (read on
+every call by Mei/core/config.py's kuzu_database_path; never saved to
+config.yaml).
 """
 from __future__ import annotations
 
