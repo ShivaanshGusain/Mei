@@ -148,6 +148,37 @@ def test_quiet_load_keeps_info_lines_out_of_the_console(monkeypatch, capsys):
     assert "llama_model_loader:" not in err and "llm_load_vocab:" not in err
 
 
+class FakeModel:
+    def n_ctx(self):
+        return 4096
+
+
+@pytest.mark.parametrize("loads", [True, False])
+def test_each_load_flushes_what_llama_cpp_left_unfinished(monkeypatch, llama_records, loads):
+    """llama.cpp can end a load in the middle of a line: the router keeps it
+    until the next message, which may come much later. _load_model flushes
+    after every load, failed or not, so the line is logged with this load."""
+    router = engine._llama_log_router
+    assert router is not None and router is llama_cpp._mei_log_router
+    router.flush()
+    del llama_records[:]
+    text = b"llama_model_load: error loading model: unfinished" if not loads else b"load: odd tensor shape"
+
+    def fake_llama(**kw):
+        router(4 if not loads else 3, text, None)       # ERROR / WARN, no newline yet
+        if not loads:
+            raise ValueError("Failed to load model from file")
+        return FakeModel()
+
+    monkeypatch.setattr(engine, "Llama", fake_llama)
+    monkeypatch.setattr(engine, "_ensure_gpu_exclusive", lambda name: None)
+    monkeypatch.setattr(engine, "emit", lambda *a, **kw: None)
+    eng = engine.LLMEngine("xlam.gguf", name="planner", config=Config())
+    assert eng._load_model() is loads
+    assert [(r.levelno, r.getMessage()) for r in llama_records] == [
+        (logging.WARNING if loads else logging.ERROR, text.decode())]
+
+
 # ── the router (no C involved) ───────────────────────────────────────────────
 
 def test_router_joins_pieces_into_lines_with_llama_cpp_levels(llama_records):

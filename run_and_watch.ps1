@@ -5,20 +5,26 @@ Launches Mei (TUI or headless) normally in its own window, while this script
 watches its run log (logs/run_<timestamp>.log, from Mei/core/run_logger.py)
 in the background. If the log goes quiet for too long while the process is
 still alive, it automatically captures a py-spy dump of EVERY thread's stack
-— so a hang produces an actual stack trace on disk, without you needing to
+-- so a hang produces an actual stack trace on disk, without you needing to
 notice in time and run py-spy yourself mid-freeze.
 
 Mei's run_logger.py also writes a periodic faulthandler stack dump of every
-thread every ~20s into logs/run_<timestamp>_stacks.log, in-process — that one
+thread every ~20s into logs/run_<timestamp>_stacks.log, in-process -- that one
 needs no external tool or admin rights at all, and is often the fastest way
 to see exactly where a hang is. Mei does that only with MEI_STACK_DUMPS=1
 (off by default since the dumper was writing when the TUI crashed natively,
 2026-12-16); this script sets it for the Mei process it launches, not for
 your shell.
 
+Mei also always writes logs/run_<timestamp>_crash.log (faulthandler.enable,
+in-process): the Python stack of the thread that crashed natively (access
+violation, abort, ...). It is removed at exit when empty. On Windows it can
+also catch an access violation that was handled and the run went on, so a
+non-empty one is a lead, not proof of a crash. The summary below names it.
+
 It can also optionally drive Sysinternals Process Monitor for OS-level
 "what process/file/registry activity happened" tracing, and ProcDump for a
-full memory dump as a heavier fallback if py-spy's dumps aren't enough — both
+full memory dump as a heavier fallback if py-spy's dumps aren't enough -- both
 off by default (see $procmonPath / $procdumpPath below).
 
 Usage (from the repo root, in a normal PowerShell prompt):
@@ -31,7 +37,7 @@ Notes:
     the usual symptom otherwise).
   - In headless mode, going quiet just because you haven't typed the next
     command yet will ALSO trigger a dump (it can't tell "waiting for you"
-    apart from "actually stuck") — that's expected, not a bug. Bump
+    apart from "actually stuck") -- that's expected, not a bug. Bump
     -StallSeconds up if that gets noisy for how you work.
   - Ctrl+C stops this watcher; Mei itself keeps running in its own window.
 #>
@@ -50,12 +56,12 @@ Set-Location $root
 # ---- 0. Sanity checks -------------------------------------------------------
 $python = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) {
-    Write-Error "Could not find $python — run this from the Mei repo root with .venv already set up."
+    Write-Error "Could not find $python -- run this from the Mei repo root with .venv already set up."
     exit 1
 }
 
 if (-not (Get-Command py-spy -ErrorAction SilentlyContinue)) {
-    Write-Host "py-spy not found — installing into .venv..." -ForegroundColor Yellow
+    Write-Host "py-spy not found -- installing into .venv..." -ForegroundColor Yellow
     & $python -m pip install py-spy
 }
 
@@ -74,18 +80,18 @@ if (Test-Path $procmonPath) {
         -ArgumentList "/AcceptEula", "/Quiet", "/Minimized", "/BackingFile", (Join-Path $root $procmonTrace) `
         -PassThru
 } else {
-    Write-Host "Process Monitor not found at $procmonPath — skipping OS-level tracing. (Download Sysinternals Suite and edit `$procmonPath in this script to enable.)" -ForegroundColor DarkYellow
+    Write-Host "Process Monitor not found at $procmonPath -- skipping OS-level tracing. (Download Sysinternals Suite and edit `$procmonPath in this script to enable.)" -ForegroundColor DarkYellow
 }
 
 # ---- 1b. Optional: ProcDump as a second stall-capture method alongside py-spy
 # A full memory dump (-ma) is much heavier than a py-spy stack dump (can be
-# multi-GB with local models loaded), so this stays off by default too — only
+# multi-GB with local models loaded), so this stays off by default too -- only
 # reach for it if py-spy's dumps aren't enough to explain a hang (e.g. it's
 # stuck inside a native extension with no Python frame active).
 $procdumpPath = "C:\Sysinternals\procdump.exe"
 $useProcdump = Test-Path $procdumpPath
 if (-not $useProcdump) {
-    Write-Host "ProcDump not found at $procdumpPath — will rely on py-spy + faulthandler stacks only. (Edit `$procdumpPath to enable full memory dumps on stall too.)" -ForegroundColor DarkYellow
+    Write-Host "ProcDump not found at $procdumpPath -- will rely on py-spy + faulthandler stacks only. (Edit `$procdumpPath to enable full memory dumps on stall too.)" -ForegroundColor DarkYellow
 }
 
 # ---- 2. Launch Mei in its own window ----------------------------------------
@@ -109,16 +115,18 @@ try {
 Write-Host "Mei PID: $($meiProc.Id)"
 
 # ---- 3. Find the run log this process just created --------------------------
+# run_<ts>_stacks.log and run_<ts>_crash.log match run_*.log too: never watch those.
+$sideLogs = '_(stacks|crash)\.log$'
 $logFile = $null
 for ($i = 0; $i -lt 20 -and -not $logFile; $i++) {
     Start-Sleep -Seconds 1
     $candidate = Get-ChildItem "logs\run_*.log" -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -ge $startBefore } |
+        Where-Object { $_.LastWriteTime -ge $startBefore -and $_.Name -notmatch $sideLogs } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($candidate) { $logFile = $candidate.FullName }
 }
 if (-not $logFile) {
-    Write-Warning "Could not find a logs\run_*.log file yet — the watchdog will keep looking as it polls."
+    Write-Warning "Could not find a logs\run_*.log file yet -- the watchdog will keep looking as it polls."
 }
 Write-Host "Watching log: $logFile"
 Write-Host "Stall threshold: ${StallSeconds}s (checked every ${PollSeconds}s). Ctrl+C stops watching; Mei keeps running."
@@ -132,7 +140,7 @@ try {
 
         if (-not $logFile) {
             $candidate = Get-ChildItem "logs\run_*.log" -ErrorAction SilentlyContinue |
-                Where-Object { $_.LastWriteTime -ge $startBefore } |
+                Where-Object { $_.LastWriteTime -ge $startBefore -and $_.Name -notmatch $sideLogs } |
                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($candidate) { $logFile = $candidate.FullName }
             continue
@@ -144,7 +152,7 @@ try {
         if ($quietFor.TotalSeconds -ge $StallSeconds) {
             $dumpCount++
             $dumpPath = "logs\hang_dumps\hang_{0}_{1}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"), $dumpCount
-            Write-Host "No output for $([int]$quietFor.TotalSeconds)s — capturing py-spy dump #$dumpCount -> $dumpPath" -ForegroundColor Red
+            Write-Host "No output for $([int]$quietFor.TotalSeconds)s -- capturing py-spy dump #$dumpCount -> $dumpPath" -ForegroundColor Red
             try {
                 & py-spy dump --pid $meiProc.Id *> $dumpPath
             } catch {
@@ -152,7 +160,7 @@ try {
             }
 
             # Full memory dump only once per run, and only if ProcDump is
-            # available — heavy (can be multi-GB with local models loaded),
+            # available -- heavy (can be multi-GB with local models loaded),
             # so this is a "py-spy wasn't enough" fallback, not the default.
             if ($useProcdump -and -not $procdumpTaken) {
                 $procdumpTaken = $true
@@ -181,9 +189,13 @@ try {
     Write-Host "Run log:          $logFile"
     $stacksGuess = if ($logFile) { [System.IO.Path]::ChangeExtension($logFile, $null).TrimEnd('.') + "_stacks.log" } else { $null }
     if ($stacksGuess -and (Test-Path $stacksGuess)) {
-        Write-Host "Periodic stacks:  $stacksGuess  (faulthandler — every thread's exact line, every ~20s)"
+        Write-Host "Periodic stacks:  $stacksGuess  (faulthandler -- every thread's exact line, every ~20s)"
     } elseif ($logFile) {
         Write-Host "Periodic stacks:  none written (needs MEI_STACK_DUMPS=1 in Mei's environment)" -ForegroundColor DarkYellow
+    }
+    $crashGuess = if ($logFile) { [System.IO.Path]::ChangeExtension($logFile, $null).TrimEnd('.') + "_crash.log" } else { $null }
+    if ($crashGuess -and (Test-Path $crashGuess) -and (Get-Item $crashGuess -ErrorAction SilentlyContinue).Length -gt 0) {
+        Write-Host "Crash trace:      $crashGuess  (faulthandler -- the crashing thread's Python stack)" -ForegroundColor Red
     }
     Get-ChildItem "logs\hang_dumps\hang_*.log" -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Host "py-spy dump:      $($_.FullName)"

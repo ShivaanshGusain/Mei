@@ -13,13 +13,16 @@ a worker thread as the executor does.
 
 Phase 1a-f3 (F7): a mouse click on "Allow once" counts only after the dialog
 has been shown, with the app focused, for ActionConfirmScreen.ARM_DELAY_S
-(1 s) - again after an AppFocus/AppBlur and after the dialog is shown again.
-Keys and Deny work at once.
+(1 s) - again after an AppFocus/AppBlur and after the dialog is shown again -
+and only once the terminal has reported a focus change this session; until
+then Allow takes keys only. Keys and Deny work at once. Quitting with the
+dialog open still writes the gate's decision line to the run log.
 """
 import asyncio
 import queue
 import sys
 import threading
+import time
 
 import pytest
 
@@ -105,8 +108,10 @@ def test_paths_and_commands_are_shown_exactly():
 
 # ── the whole flow: worker thread -> dialog -> answer ────────────────────────
 
-def make_host():
-    from Mei.cli.tui import MeiTUI
+def make_host(run_log=False):
+    """run_log: on mount, as MeiTUI.on_mount, stdout/stderr go to TUIPrintCapture
+    and install_run_logging() tees them into the run log (use the run_log fixture)."""
+    from Mei.cli.tui import MeiTUI, TUIPrintCapture
 
     class Host(App):
         """MeiTUI's permission-gate parts, without the agent bootstrap."""
@@ -128,8 +133,13 @@ def make_host():
             self._ui_thread_id = None
             self._confirmer = None
             self._action_confirms = {}
+            self.focus_reports_seen = False
 
         def on_mount(self) -> None:
+            if run_log:
+                from Mei.core.run_logger import install_run_logging
+                sys.stdout = sys.stderr = TUIPrintCapture(self)
+                install_run_logging()
             self._install_confirmer()
 
     return Host()
@@ -268,10 +278,33 @@ def test_ctrl_q_under_the_dialog_quits_and_refuses(tmp_path):
 
 
 # ── Phase 1a-f3: a click on "Allow once" must be deliberate ─────────────────
+# Timing-robust (1a-f review): a "too early" check runs with ARM_DELAY_S =
+# NEVER (30 s), an "after arming" one with SOON (0.05 s); a test that needs
+# both switches between them.
 
-def run_with_dialog(script):
+SOON, NEVER = 0.05, 30.0
+
+
+def arm_delay(monkeypatch, seconds):
+    from Mei.cli.tui import ActionConfirmScreen
+    monkeypatch.setattr(ActionConfirmScreen, "ARM_DELAY_S", seconds)
+
+
+@pytest.fixture(autouse=True)
+def printed(monkeypatch):
+    """What Mei/cli/tui.py prints (headless Textual sends UI-thread prints to
+    sys.__stdout__, which capsys does not see)."""
+    import Mei.cli.tui as tui
+    lines = []
+    monkeypatch.setattr(tui, "print", lambda *a, **kw: lines.append(" ".join(map(str, a))), raising=False)
+    return lines
+
+
+def run_with_dialog(script, focus_reports=True):
     """One dialog up in a host with MeiTUI's AppFocus/AppBlur handlers; runs
-    `await script(pilot, app, dialog)`. Returns (dismiss results, its return)."""
+    `await script(pilot, app, dialog)`. focus_reports: the terminal has
+    already reported a focus change this session (MeiTUI.focus_reports_seen).
+    Returns (dismiss results, the script's return)."""
     from Mei.cli.tui import ActionConfirmScreen, MeiTUI
     results = []
 
@@ -283,6 +316,7 @@ def run_with_dialog(script):
         def __init__(self) -> None:
             super().__init__()
             self._action_confirms = {}
+            self.focus_reports_seen = focus_reports
 
         def on_mount(self) -> None:
             screen = ActionConfirmScreen(request())
@@ -311,18 +345,43 @@ def armed(dialog):
     return lambda: dialog.pointer_armed
 
 
+def timer_ran(dialog):
+    return lambda: dialog._arm_timer is None
+
+
+async def rearm(pilot, app, dialog, monkeypatch):
+    """A focus report with the short delay: the dialog arms again soon."""
+    arm_delay(monkeypatch, SOON)
+    app.post_message(events.AppFocus())
+    return await until(pilot, armed(dialog), seconds=3)
+
+
+def mouse_kw(dialog):
+    from textual.pilot import _get_mouse_message_arguments
+    return _get_mouse_message_arguments(dialog.query_one("#allow"), button=1)
+
+
+def release_on_allow(dialog):
+    """The rest of a click whose mouse-down already happened."""
+    kw = mouse_kw(dialog)
+    dialog._forward_event(events.MouseUp(**kw))
+    dialog._forward_event(events.Click(**kw, chain=1))
+
+
+def hint_shown(dialog):
+    return bool(dialog.query_one("#click-hint").display)
+
+
 def test_the_arm_delay_is_one_second():
     from Mei.cli.tui import ActionConfirmScreen
     assert ActionConfirmScreen.ARM_DELAY_S == 1.0
 
 
-def test_a_click_right_after_the_dialog_opens_is_ignored(monkeypatch):
-    import Mei.cli.tui as tui
-    printed = []   # headless Textual sends UI-thread prints to sys.__stdout__ (not capsys)
-    monkeypatch.setattr(tui, "print", lambda *a, **kw: printed.append(" ".join(map(str, a))), raising=False)
+def test_a_click_right_after_the_dialog_opens_is_ignored(monkeypatch, printed):
+    arm_delay(monkeypatch, NEVER)
 
     async def script(pilot, app, dialog):
-        before = dialog.pointer_armed
+        before = (dialog.pointer_armed, hint_shown(dialog))
         still_up = await click_allow(pilot, app, dialog)
         focused = app.focused.id if app.focused else None
         await pilot.press("enter")          # focus stayed on Deny, so Enter denies
@@ -330,13 +389,18 @@ def test_a_click_right_after_the_dialog_opens_is_ignored(monkeypatch):
         return before, still_up, focused
 
     results, (before, still_up, focused) = run_with_dialog(script)
-    assert before is False and still_up, "the early click did not approve"
+    assert before == (False, False), "not armed yet; the terminal reports focus, so no keys-only hint"
+    assert still_up, "the early click did not approve"
     assert focused == "deny", "the ignored click did not move focus to Allow (Enter would approve)"
     assert results == [False]
-    assert any("Ignored a click on 'Allow once'" in line for line in printed), printed
+    assert printed == ["[ConfirmDialog] Ignored a click on 'Allow once' right after the dialog opened "
+                       "or the window got focus; click again, or use Tab and Enter."], (
+        "its own prefix: '[PermissionGate]' lines count decisions")
 
 
-def test_a_click_after_arming_approves():
+def test_a_click_after_arming_approves(monkeypatch):
+    arm_delay(monkeypatch, SOON)
+
     async def script(pilot, app, dialog):
         assert await until(pilot, armed(dialog), seconds=3)
         return await click_allow(pilot, app, dialog)
@@ -345,56 +409,68 @@ def test_a_click_after_arming_approves():
     assert still_up is False and results == [True]
 
 
-def test_keys_choose_at_once():
+@pytest.mark.parametrize("focus_reports", [True, False])
+def test_keys_choose_at_once(monkeypatch, focus_reports):
+    arm_delay(monkeypatch, NEVER)
+
     async def script(pilot, app, dialog):
         before = dialog.pointer_armed
         await pilot.press("tab", "enter")   # a deliberate move to Allow
         await pilot.pause()
         return before
 
-    results, before = run_with_dialog(script)
+    results, before = run_with_dialog(script, focus_reports)
     assert before is False and results == [True]
 
 
-def test_a_deny_click_is_never_delayed():
+@pytest.mark.parametrize("focus_reports", [True, False])
+def test_a_deny_click_is_never_delayed(monkeypatch, focus_reports):
+    arm_delay(monkeypatch, NEVER)
+
     async def script(pilot, app, dialog):
         before = dialog.pointer_armed
         await pilot.click("#deny")
         await pilot.pause()
         return before
 
-    results, before = run_with_dialog(script)
+    results, before = run_with_dialog(script, focus_reports)
     assert before is False and results == [False]
 
 
-def test_app_focus_disarms_again():
+def test_app_focus_disarms_again(monkeypatch):
     """AppFocus while app_focus is already True (no AppBlur came first): only
     MeiTUI.on_app_focus reaches the dialog."""
+    arm_delay(monkeypatch, SOON)
+
     async def script(pilot, app, dialog):
         assert await until(pilot, armed(dialog), seconds=3)
+        arm_delay(monkeypatch, NEVER)
         app.post_message(events.AppFocus())
         await pilot.pause()
         disarmed = not dialog.pointer_armed
         still_up = await click_allow(pilot, app, dialog)
-        assert await until(pilot, armed(dialog), seconds=3)
+        assert await rearm(pilot, app, dialog, monkeypatch)
         return disarmed, still_up, await click_allow(pilot, app, dialog)
 
     results, (disarmed, still_up, after) = run_with_dialog(script)
     assert disarmed and still_up and after is False and results == [True]
 
 
-def test_no_arming_while_the_app_is_unfocused():
+def test_no_arming_while_the_app_is_unfocused(monkeypatch):
+    arm_delay(monkeypatch, SOON)
+
     async def script(pilot, app, dialog):
         assert await until(pilot, armed(dialog), seconds=3)
         app.post_message(events.AppBlur())          # e.g. Explorer came to the front
         assert await until(pilot, lambda: app.app_focus is False)
-        await pilot.pause(dialog.ARM_DELAY_S + 0.5)
+        assert await until(pilot, timer_ran(dialog))   # it ran while the app was unfocused
         blurred = dialog.pointer_armed
+        arm_delay(monkeypatch, NEVER)
         app.post_message(events.AppFocus())
         await pilot.pause()
         refocused = dialog.pointer_armed
         still_up = await click_allow(pilot, app, dialog)
-        assert await until(pilot, armed(dialog), seconds=3)
+        assert await rearm(pilot, app, dialog, monkeypatch)
         return blurred, refocused, still_up, await click_allow(pilot, app, dialog)
 
     results, (blurred, refocused, still_up, after) = run_with_dialog(script)
@@ -402,25 +478,26 @@ def test_no_arming_while_the_app_is_unfocused():
     assert after is False and results == [True]
 
 
-def test_the_click_that_brings_the_app_back_is_ignored():
+def test_the_click_that_brings_the_app_back_is_ignored(monkeypatch):
     """F7: the terminal was in the background; the click into it lands on
     Allow. It arrives through App.on_event (pilot.click skips that), which
     sets app_focus on the mouse-down while unfocused (textual/app.py:4067) -
     with no AppFocus before it."""
-    from textual.pilot import _get_mouse_message_arguments
+    arm_delay(monkeypatch, SOON)
 
     async def script(pilot, app, dialog):
         assert await until(pilot, armed(dialog), seconds=3)
         app.post_message(events.AppBlur())
         assert await until(pilot, lambda: app.app_focus is False)
-        await pilot.pause(dialog.ARM_DELAY_S + 0.5)     # in the background for a while
+        assert await until(pilot, timer_ran(dialog))     # in the background for a while
         assert not dialog.pointer_armed
-        kw = _get_mouse_message_arguments(dialog.query_one("#allow"), button=1)
+        arm_delay(monkeypatch, NEVER)
+        kw = mouse_kw(dialog)
         app.post_message(events.MouseDown(**kw))
         app.post_message(events.MouseUp(**kw))
         await pilot.pause(0.2)
         state = (app.app_focus, app.screen is dialog, app.focused.id if app.focused else None)
-        assert await until(pilot, armed(dialog), seconds=3), "armed again once the app has focus"
+        assert await rearm(pilot, app, dialog, monkeypatch), "armed again once the app has focus"
         return state, await click_allow(pilot, app, dialog)
 
     results, (state, after) = run_with_dialog(script)
@@ -428,16 +505,16 @@ def test_the_click_that_brings_the_app_back_is_ignored():
     assert after is False and results == [True]
 
 
-def test_a_press_that_began_before_arming_does_not_count():
+def test_a_press_that_began_before_arming_does_not_count(monkeypatch):
     """Mouse-down while disarmed, release after arming: not a deliberate click."""
-    from textual.pilot import _get_mouse_message_arguments
+    arm_delay(monkeypatch, NEVER)
 
     async def script(pilot, app, dialog):
         await pilot.mouse_down("#allow")
+        arm_delay(monkeypatch, SOON)
+        dialog.disarm()                     # the timer starts over with the short delay
         assert await until(pilot, armed(dialog), seconds=3)
-        kw = _get_mouse_message_arguments(dialog.query_one("#allow"), button=1)
-        dialog._forward_event(events.MouseUp(**kw))
-        dialog._forward_event(events.Click(**kw, chain=1))
+        release_on_allow(dialog)
         await pilot.pause(0.2)
         return app.screen is dialog, await click_allow(pilot, app, dialog)
 
@@ -445,15 +522,47 @@ def test_a_press_that_began_before_arming_does_not_count():
     assert still_up and after is False and results == [True]
 
 
-def test_showing_the_dialog_again_disarms_it():
+def test_a_focus_change_during_the_press_cancels_the_click(monkeypatch):
+    """Armed as the press began, disarmed by a focus report before the release:
+    the click must still be armed when it lands, not only when it began."""
+    arm_delay(monkeypatch, SOON)
+
     async def script(pilot, app, dialog):
         assert await until(pilot, armed(dialog), seconds=3)
+        await pilot.mouse_down("#allow")
+        began_armed = dialog.query_one("#allow")._press_began_armed
+        arm_delay(monkeypatch, NEVER)
+        app.post_message(events.AppFocus())
+        await pilot.pause()
+        disarmed = not dialog.pointer_armed
+        release_on_allow(dialog)
+        await pilot.pause(0.2)
+        still_up = app.screen is dialog
+        await pilot.press("escape")
+        await pilot.pause()
+        return began_armed, disarmed, still_up
+
+    results, (began_armed, disarmed, still_up) = run_with_dialog(script)
+    assert began_armed is True and disarmed, "the press began armed; the focus report disarmed before the release"
+    assert still_up and results == [False], "the release did not approve"
+
+
+def test_showing_the_dialog_again_disarms_it(monkeypatch):
+    arm_delay(monkeypatch, SOON)
+
+    async def script(pilot, app, dialog):
+        assert await until(pilot, armed(dialog), seconds=3)
+        arm_delay(monkeypatch, NEVER)
         app.push_screen(Other())
         await pilot.pause()
         app.pop_screen()
         await pilot.pause()
         resumed = (app.screen is dialog, dialog.pointer_armed)
         still_up = await click_allow(pilot, app, dialog)
+        arm_delay(monkeypatch, SOON)
+        app.push_screen(Other())            # shown again, now with the short delay
+        await pilot.pause()
+        app.pop_screen()
         assert await until(pilot, armed(dialog), seconds=3)
         return resumed, still_up, await click_allow(pilot, app, dialog)
 
@@ -462,8 +571,10 @@ def test_showing_the_dialog_again_disarms_it():
     assert after is False and results == [True]
 
 
-def test_an_early_click_does_not_answer_the_waiting_worker():
+def test_an_early_click_does_not_answer_the_waiting_worker(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
     app = make_host()
+    app.focus_reports_seen = True
 
     async def run():
         async with app.run_test(size=(100, 40)) as pilot:
@@ -479,3 +590,155 @@ def test_an_early_click_does_not_answer_the_waiting_worker():
     waiting, out = asyncio.run(run())
     assert waiting, "the click right after the dialog appeared was not an answer"
     assert out == [perm.DENIED]
+
+
+# ── Phase 1a-f review: a terminal that never reports focus ──────────────────
+# Textual's Windows driver ignores the console's FOCUS_EVENT records, so
+# AppFocus/AppBlur come only from a terminal that sends DECSET 1004 focus
+# reports. Without them the click that brought the window back looks like any
+# other click: until one report has come, Allow takes keys only.
+
+def test_without_focus_reports_a_click_on_allow_never_counts(monkeypatch, printed):
+    from Mei.cli.tui import ActionConfirmScreen
+    arm_delay(monkeypatch, SOON)
+
+    async def script(pilot, app, dialog):
+        assert await until(pilot, timer_ran(dialog))     # the delay is over ...
+        state = (dialog.pointer_armed, hint_shown(dialog), str(dialog.query_one("#click-hint").render()))
+        still_up = await click_allow(pilot, app, dialog)  # ... and still no click counts
+        focused = app.focused.id if app.focused else None
+        await pilot.press("tab", "enter")
+        await pilot.pause()
+        return state, still_up, focused
+
+    results, (state, still_up, focused) = run_with_dialog(script, focus_reports=False)
+    assert state == (False, True, ActionConfirmScreen.CLICK_HINT)
+    assert still_up and focused == "deny", "ignored, and focus stayed on Deny"
+    assert results == [True], "Tab then Enter allows"
+    assert printed == ["[ConfirmDialog] Ignored a click on 'Allow once': this terminal has not reported "
+                       "focus changes, so only Tab then Enter allows."]
+
+
+def test_the_first_focus_report_turns_clicks_on(monkeypatch, printed):
+    arm_delay(monkeypatch, SOON)
+
+    async def script(pilot, app, dialog):
+        assert await until(pilot, timer_ran(dialog))
+        before = (app.focus_reports_seen, dialog.pointer_armed, hint_shown(dialog))
+        arm_delay(monkeypatch, NEVER)
+        app.post_message(events.AppFocus())      # e.g. the user switched back to the terminal
+        await pilot.pause()
+        after = (app.focus_reports_seen, dialog.pointer_armed, hint_shown(dialog))
+        arm_delay(monkeypatch, SOON)
+        dialog.disarm()
+        assert await until(pilot, armed(dialog), seconds=3)
+        return before, after, await click_allow(pilot, app, dialog)
+
+    results, (before, after, still_up) = run_with_dialog(script, focus_reports=False)
+    assert before == (False, False, True)
+    assert after == (True, False, False), "reported now: the hint goes, clicks count after the delay"
+    assert still_up is False and results == [True]
+    assert printed == ["[TUI] app focus regained"]
+
+
+def test_focus_changes_are_logged(monkeypatch, printed):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        app.post_message(events.AppBlur())
+        app.post_message(events.AppFocus())
+        await pilot.pause()
+        return app.focus_reports_seen
+
+    _, seen = run_with_dialog(script, focus_reports=False)
+    assert seen is True
+    assert printed == ["[TUI] app focus lost", "[TUI] app focus regained"]
+
+
+# ── Phase 1a-f review: quitting with the dialog open still logs the decision ─
+
+def load_executor(monkeypatch):
+    """Mei/action/executor.py with stand-ins for its Windows-only imports, as in
+    tests/test_permission_gate.py; the gate and its run-log line are the real code."""
+    import importlib.util
+    import types
+    from pathlib import Path
+    repo = Path(__file__).resolve().parent.parent
+
+    def module(name, path=None, **attrs):
+        m = types.ModuleType(name)
+        if path is not None:
+            m.__path__ = [str(path)] if path else []
+        m.__dict__.update(attrs)
+        return m
+
+    monkeypatch.setitem(sys.modules, "Mei.action", module("Mei.action", repo / "Mei" / "action"))
+    monkeypatch.setitem(sys.modules, "Mei.action.context", module("Mei.action.context", ExecutionContext=object))
+    monkeypatch.setitem(sys.modules, "Mei.action.handlers",
+                        module("Mei.action.handlers", register_all_tools=lambda ex: None))
+    monkeypatch.setitem(sys.modules, "Mei.action.debug", module("Mei.action.debug", ""))
+    monkeypatch.setitem(sys.modules, "Mei.action.debug.logger",
+                        module("Mei.action.debug.logger", get_execution_logger=lambda: None))
+    monkeypatch.setitem(sys.modules, "Mei.cognition.observation",
+                        module("Mei.cognition.observation", get_observation_builder=lambda: None))
+    for name in ("Mei.action.toolspec", "Mei.action.verification"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    spec = importlib.util.spec_from_file_location("Mei.action.executor", repo / "Mei" / "action" / "executor.py")
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "Mei.action.executor", mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def run_log(monkeypatch, tmp_path):
+    """install_run_logging() writes to tmp_path/logs (faulthandler and atexit
+    faked); streams, hooks and the module's state are restored afterwards."""
+    import types
+    from Mei.core import run_logger
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MEI_STACK_DUMPS", raising=False)
+    for name in ("_log_file", "_log_path", "_stacks_file", "_stacks_path", "_crash_file", "_crash_path"):
+        monkeypatch.setattr(run_logger, name, None)
+    for obj, name in ((sys, "stdout"), (sys, "stderr"), (sys, "excepthook"), (threading, "excepthook")):
+        monkeypatch.setattr(obj, name, getattr(obj, name))
+    monkeypatch.setattr(run_logger, "faulthandler", types.SimpleNamespace(
+        enable=lambda **kw: None, disable=lambda: None, dump_traceback_later=lambda *a, **kw: None))
+    monkeypatch.setattr(run_logger, "atexit", types.SimpleNamespace(register=lambda *a: None))
+    yield run_logger
+    for f in (run_logger._log_file, run_logger._crash_file, run_logger._stacks_file):
+        if f is not None and not f.closed:
+            f.close()
+
+
+def test_quitting_with_the_dialog_open_logs_the_decision(run_log, tmp_path, monkeypatch):
+    """on_unmount closes the confirmer while stdout still tees into the run log
+    and waits for the worker's decision line: it is in the run log as soon as
+    the app has exited, once (the TUI put the console streams back after it)."""
+    executor = load_executor(monkeypatch)
+    target = tmp_path / "old.txt"
+    target.write_text("x", encoding="utf-8")
+    app = make_host(run_log=True)
+
+    def slow_notify(name, **data):
+        if name == "CONFIRMATION_RECEIVED":
+            time.sleep(0.3)      # a slow event subscriber: the app must not be gone before the line
+        executor._emit_permission_event(name, **data)
+
+    async def run():
+        async with app.run_test() as pilot:
+            t, out = ask_in_background(lambda: perm.gate_call(
+                "delete_path", {"path": str(target)}, notify=slow_notify))
+            assert await until(pilot, dialog_up(app))
+            await pilot.press("ctrl+q")
+            await pilot.pause(0.2)
+        logged = (tmp_path / run_log.get_log_path()).read_text(encoding="utf-8")   # before the join
+        t.join(5)
+        return logged, t.is_alive(), out
+
+    logged, waiting, out = asyncio.run(run())
+    assert not waiting and out[0].error_code == perm.NEEDS_CONFIRMATION and target.exists()
+    line = (f"[PermissionGate] delete_path: unavailable (needs_confirmation) | Delete the file "
+            f"{target.resolve()} (it goes to the Recycle Bin) | request {out[0].data['permission']['request_id']}\n")
+    assert logged.count(line) == 1, logged
+    assert sys.stdout is app._original_stdout, "the console streams were put back"

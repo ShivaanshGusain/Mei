@@ -264,6 +264,40 @@ def _notify(notify, event_name: str, **data) -> None:
         pass
 
 
+class _Deciding:
+    """Counts gate_call()s between asking and reporting the decision. The TUI
+    waits for them as it exits (wait_for_decisions), so a decision that its
+    closing ends is reported, and logged by the executor, before the process
+    can end: the worker thread that asked is a daemon (Phase 1a-f)."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._cond = threading.Condition()
+
+    def __enter__(self) -> None:
+        with self._cond:
+            self._count += 1
+
+    def __exit__(self, *exc_info) -> None:
+        with self._cond:
+            self._count -= 1
+            self._cond.notify_all()
+
+    def wait_idle(self, timeout_s: float) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: self._count == 0, timeout_s)
+
+
+_deciding = _Deciding()
+
+
+def wait_for_decisions(timeout_s: float) -> bool:
+    """Wait until no gate_call() is between asking and reporting its decision
+    (CONFIRMATION_RECEIVED delivered). True if none is left, False if one
+    still was after timeout_s."""
+    return _deciding.wait_idle(timeout_s)
+
+
 def gate_call(tool: str, params: Any, *, cwd: Optional[str] = None,
               confirmer: Optional[Confirmer] = None,
               notify: Optional[Callable[..., None]] = None) -> Optional[Refusal]:
@@ -271,9 +305,9 @@ def gate_call(tool: str, params: Any, *, cwd: Optional[str] = None,
 
     notify(event_name, **data) is told CONFIRMATION_NEEDED before asking and
     CONFIRMATION_RECEIVED once the outcome is known, with decision = the
-    answer, or STALE for an approval that the target change made void (the
-    executor writes every decision to the run log from it). Its errors are
-    ignored.
+    answer, or STALE for an approval that the target change made void, and
+    error_code = the refusal's (None when allowed); the executor writes every
+    decision to the run log from it. Its errors are ignored.
     """
     blocked = protected_process_refusal(tool, params)
     if blocked is not None:
@@ -284,6 +318,14 @@ def gate_call(tool: str, params: Any, *, cwd: Optional[str] = None,
     summary, details = need
     request = ConfirmationRequest(tool, json.loads(json.dumps(params, default=str)), summary,
                                   tuple(details), confirm_timeout_s())
+    with _deciding:   # until CONFIRMATION_RECEIVED has been delivered
+        return _ask(tool, params, cwd, confirmer, notify, request)
+
+
+def _ask(tool: str, params: Any, cwd: Optional[str], confirmer: Optional[Confirmer],
+         notify: Optional[Callable[..., None]], request: ConfirmationRequest) -> Optional[Refusal]:
+    """gate_call's question: CONFIRMATION_NEEDED, the answer, CONFIRMATION_RECEIVED."""
+    summary = request.summary
     _notify(notify, "CONFIRMATION_NEEDED", action=tool, parameters=request.params, summary=summary,
             details=list(request.details), request_id=request.request_id, timeout_s=request.timeout_s)
     fn = confirmer if confirmer is not None else get_confirmer()
@@ -314,7 +356,8 @@ def gate_call(tool: str, params: Any, *, cwd: Optional[str] = None,
                                           "request_id": request.request_id}})
     _notify(notify, "CONFIRMATION_RECEIVED", action=tool, summary=summary,
             request_id=request.request_id,
-            decision=APPROVED if refusal is None else refusal.data["permission"]["decision"])
+            decision=APPROVED if refusal is None else refusal.data["permission"]["decision"],
+            error_code=None if refusal is None else refusal.error_code)
     return refusal
 
 

@@ -308,38 +308,48 @@ def test_events_are_emitted(ex, victim):
     needed, received = seen[0][2], seen[1][2]
     assert needed["action"] == "delete_path" and needed["parameters"] == {"path": str(victim.resolve())}
     assert needed["summary"] == received["summary"] and needed["request_id"] == received["request_id"]
-    assert received["decision"] == "denied"
+    assert received["decision"] == "denied" and received["error_code"] == "confirmation_denied"
     json.dumps(needed)   # events.jsonl (harness) must be able to record it
+    json.dumps(received)
 
 
 # ── every decision is in the run log (Phase 1a-f3, F7) ───────────────────────
 # The run log tees stdout; before 1a-f3 only refusals were printed (without
-# their target), so an approval left no trace there.
+# their target), so an approval left no trace there. A refusal's line keeps
+# its error code, as the lines before 1a-f3 had it, so a grep still finds it:
+# "[PermissionGate] <tool>: <decision> (<error_code>) | <summary> | request <id>".
 
 def gate_lines(capsys):
     return [line for line in capsys.readouterr().out.splitlines() if line.startswith("[PermissionGate]")]
 
 
-@pytest.mark.parametrize("answer, decision", [
-    (perm.APPROVED, "approved"), (perm.DENIED, "denied"), (perm.TIMEOUT, "timeout"),
-    (perm.CANCELLED, "cancelled"), (perm.UNAVAILABLE, "unavailable"), (None, "invalid"),
+@pytest.mark.parametrize("answer, outcome", [
+    (perm.APPROVED, "approved"),
+    (perm.DENIED, "denied (confirmation_denied)"),
+    (perm.TIMEOUT, "timeout (confirmation_timeout)"),
+    (perm.CANCELLED, "cancelled (confirmation_denied)"),
+    (perm.UNAVAILABLE, "unavailable (needs_confirmation)"),
+    (None, "invalid (confirmation_denied)"),
 ])
-def test_every_decision_is_logged_with_tool_and_target(ex, victim, capsys, answer, decision):
+def test_every_decision_is_logged_with_tool_and_target(ex, victim, capsys, answer, outcome):
     tool(ex, "delete_path")
     fake = Fake(answer)
     perm.set_confirmer(fake)
-    ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())
+    result = ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())
     req = fake.requests[0]
     assert req.summary == f"Delete the file {victim.resolve()} (it goes to the Recycle Bin)"
     assert gate_lines(capsys) == [
-        f"[PermissionGate] delete_path: {decision} | {req.summary} | request {req.request_id}"]
+        f"[PermissionGate] delete_path: {outcome} | {req.summary} | request {req.request_id}"]
+    if answer != perm.APPROVED:
+        assert f"({result.error_code})" in outcome, "the code in the line is the one the step got"
 
 
 def test_no_confirmer_is_logged_as_unavailable(ex, victim, capsys):
     tool(ex, "delete_path")
     ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())
     (line,) = gate_lines(capsys)
-    assert line.startswith(f"[PermissionGate] delete_path: unavailable | Delete the file {victim.resolve()} ")
+    assert line.startswith(f"[PermissionGate] delete_path: unavailable (needs_confirmation) "
+                           f"| Delete the file {victim.resolve()} ")
     assert line.rsplit(" ", 1)[-1] != "None", "the request id is named"
 
 
@@ -371,7 +381,8 @@ def test_a_void_approval_is_received_and_logged_as_stale(ex, tmp_path, capsys):
         lambda: out.append(ex.execute_single_action("delete_path", {"path": str(target)}, Ctx()))) == ["stale"]
     assert out[0].error_code == "confirmation_stale" and out[0].data["permission"]["decision"] == perm.STALE
     (line,) = gate_lines(capsys)
-    assert line.startswith(f"[PermissionGate] delete_path: stale | Delete the file {target.resolve()} ")
+    assert line.startswith(f"[PermissionGate] delete_path: stale (confirmation_stale) "
+                           f"| Delete the file {target.resolve()} ")
 
 
 def test_an_approval_is_received_as_approved(ex, victim):
@@ -398,9 +409,130 @@ def test_ungated_calls_log_nothing(ex, tmp_path, capsys):
 def test_the_log_line_stays_one_line(executor_mod, capsys):
     executor_mod._emit_permission_event("CONFIRMATION_RECEIVED", action="run_shell_command",
                                         summary="Run the command: echo a\necho b", request_id="r1",
-                                        decision="denied")
-    assert gate_lines(capsys) == ["[PermissionGate] run_shell_command: denied | Run the command: echo a echo b "
-                                  "| request r1"]
+                                        decision="denied", error_code="confirmation_denied")
+    assert gate_lines(capsys) == ["[PermissionGate] run_shell_command: denied (confirmation_denied) "
+                                  "| Run the command: echo a echo b | request r1"]
+
+
+class Cp1252Console:
+    """A console in the ANSI code page: it can't print every path."""
+    def __init__(self, order):
+        self.order, self.text = order, ""
+
+    def write(self, text):
+        self.order.append("print")
+        text.encode("cp1252")
+        self.text += text
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def test_a_console_that_cannot_print_the_line_does_not_cost_the_event(ex, tmp_path, monkeypatch):
+    """Phase 1a-f, fix 5: the event goes out first; a failing print is swallowed."""
+    target = tmp_path / "\u0928\u092e\u0938\u094d\u0924\u0947.txt"   # not in cp1252
+    target.write_text("x", encoding="utf-8")
+    tool(ex, "delete_path")
+    perm.set_confirmer(Fake(perm.DENIED))
+    order = []
+    monkeypatch.setattr(sys, "stdout", Cp1252Console(order))
+    bus = get_event_bus()
+    record = lambda event: order.append(("event", event.data["decision"]))   # noqa: E731
+    bus.subscribe(EventType.CONFIRMATION_RECEIVED, record)
+    try:
+        result = ex.execute_single_action("delete_path", {"path": str(target)}, Ctx())
+    finally:
+        bus.unsubscribe(EventType.CONFIRMATION_RECEIVED, record)
+    assert result.error_code == "confirmation_denied" and target.exists()
+    assert order == [("event", "denied"), "print"], "event first; the print that raised did not stop it"
+
+
+def test_a_failing_event_still_logs_the_decision(executor_mod, capsys, monkeypatch):
+    def broken_emit(*a, **kw):
+        raise RuntimeError("event bus gone")
+
+    monkeypatch.setattr(executor_mod, "emit", broken_emit)
+    with pytest.raises(RuntimeError):     # gate_call's _notify swallows it
+        executor_mod._emit_permission_event("CONFIRMATION_RECEIVED", action="delete_path", summary="s",
+                                            request_id="r1", decision="approved", error_code=None)
+    assert gate_lines(capsys) == ["[PermissionGate] delete_path: approved | s | request r1"]
+
+
+def test_the_decision_reaches_the_run_log_when_stdout_no_longer_tees(ex, victim, tmp_path, monkeypatch, capsys):
+    """Phase 1a-f, fix 3: the TUI puts the console streams back while it exits;
+    the worker's decision line is written to the run log file directly."""
+    from Mei.core import run_logger
+    log = open(tmp_path / "run.log", "a", encoding="utf-8", buffering=1)
+    try:
+        monkeypatch.setattr(run_logger, "_log_file", log)   # stdout is capsys's: no tee
+        tool(ex, "delete_path")
+        ex.execute_single_action("delete_path", {"path": str(victim)}, Ctx())
+    finally:
+        log.close()
+    (line,) = gate_lines(capsys)
+    assert line.startswith("[PermissionGate] delete_path: unavailable (needs_confirmation) | ")
+    assert (tmp_path / "run.log").read_text(encoding="utf-8") == line + "\n"
+
+
+# ── the TUI waits for a decision its closing ended (Phase 1a-f, fix 3) ───────
+
+def test_wait_for_decisions_is_immediate_when_nothing_is_asked():
+    assert perm.wait_for_decisions(0) is True
+
+
+def test_wait_for_decisions_lasts_until_the_decision_is_reported(tmp_path):
+    asked, answer, reporting, release = (threading.Event() for _ in range(4))
+    events = []
+
+    def confirmer(request):
+        asked.set()
+        answer.wait(5)
+        return perm.UNAVAILABLE
+
+    def notify(name, **data):
+        events.append(name)
+        if name == "CONFIRMATION_RECEIVED":
+            reporting.set()
+            release.wait(5)      # the executor writing its line
+
+    target = tmp_path / "old.txt"
+    target.write_text("x", encoding="utf-8")
+    t = threading.Thread(target=lambda: perm.gate_call("delete_path", {"path": str(target)},
+                                                       confirmer=confirmer, notify=notify), daemon=True)
+    t.start()
+    try:
+        assert asked.wait(5)
+        assert perm.wait_for_decisions(0.05) is False, "waiting for the answer"
+        answer.set()
+        assert reporting.wait(5)
+        assert perm.wait_for_decisions(0.05) is False, "answered, but not reported yet"
+        release.set()
+        assert perm.wait_for_decisions(5) is True
+        assert events == ["CONFIRMATION_NEEDED", "CONFIRMATION_RECEIVED"]
+    finally:
+        answer.set()
+        release.set()
+        t.join(5)
+    assert not t.is_alive()
+
+
+def test_a_gate_call_that_raises_is_not_waited_for(tmp_path, monkeypatch):
+    real = perm._describe
+    calls = []
+
+    def describe_then_fail(*a, **kw):
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("the drive went away")   # the re-check after an approval
+        return real(*a, **kw)
+
+    monkeypatch.setattr(perm, "_describe", describe_then_fail)
+    target = tmp_path / "old.txt"
+    target.write_text("x", encoding="utf-8")
+    with pytest.raises(OSError):
+        perm.gate_call("delete_path", {"path": str(target)}, confirmer=Fake(perm.APPROVED))
+    assert perm.wait_for_decisions(0) is True
 
 
 # ── which calls are asked about ──────────────────────────────────────────────

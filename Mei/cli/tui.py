@@ -111,6 +111,10 @@ class TUILoggingHandler(logging.Handler):
 # Permission gate (Phase 1a.5): the executor asks from the worker thread
 # ─────────────────────────────────────────────────────────────────────────────
 
+# How long on_unmount waits for a gated call that its closing ended to report
+# (and log) its decision; it takes milliseconds.
+_DECISION_LOG_WAIT_S = 2.0
+
 class ConfirmActionRequest(Message):
     """Posted from the worker thread: show the dialog for one gated tool call."""
 
@@ -128,13 +132,23 @@ class ConfirmActionClose(Message):
         self.request_id = request_id
 
 
+def _focus_reports_seen(app) -> bool:
+    """True once the terminal has reported a focus change this session
+    (MeiTUI.focus_reports_seen; False in an app that does not track it)."""
+    try:
+        return bool(getattr(app, "focus_reports_seen", False))
+    except Exception:
+        return False
+
+
 class AllowOnceButton(Button):
     """The "Allow once" button (Phase 1a-f3, F7): a mouse click counts only when
     the dialog was armed as the press began and still is (see
     ActionConfirmScreen.disarm). On Windows the click that brings the terminal
     back to the front reaches Textual as a click on whatever is under the
     pointer, and once approved a delete that way. A key press (Tab to this
-    button, then Enter) counts at once."""
+    button, then Enter) counts at once. Until the terminal has reported a
+    focus change, the dialog never arms: only keys allow."""
 
     _press_began_armed = False
 
@@ -158,8 +172,13 @@ class AllowOnceButton(Button):
             return                       # Button._on_click presses
         event.stop()
         event.prevent_default()          # Button._on_click does not run
-        print("[PermissionGate] Ignored a click on 'Allow once' right after the dialog opened "
-              "or the window got focus; click again, or use Tab and Enter.")
+        # Not "[PermissionGate]": counting those lines counts decisions.
+        if _focus_reports_seen(self.app):
+            print("[ConfirmDialog] Ignored a click on 'Allow once' right after the dialog opened "
+                  "or the window got focus; click again, or use Tab and Enter.")
+        else:
+            print("[ConfirmDialog] Ignored a click on 'Allow once': this terminal has not reported "
+                  "focus changes, so only Tab then Enter allows.")
 
 
 class ActionConfirmScreen(ModalScreen):
@@ -171,8 +190,13 @@ class ActionConfirmScreen(ModalScreen):
     # dialog has its own.
     AUTO_FOCUS = "#deny"
     # Mouse clicks on "Allow once" count only after the dialog has been shown,
-    # with the app focused, for this long (Phase 1a-f3). Keys and Deny: at once.
+    # with the app focused, for this long (Phase 1a-f3), and only once the
+    # terminal has reported a focus change this session: without those
+    # reports the click that brought the window back looks like any other,
+    # so Allow then takes keys only and CLICK_HINT says so. Keys and Deny: at once.
     ARM_DELAY_S = 1.0
+    CLICK_HINT = ("Use Tab then Enter to allow (mouse clicks on Allow are off until this terminal "
+                  "reports focus changes).")
     BINDINGS = [Binding("escape", "deny", "Deny", show=True)]
     CSS = """
     ActionConfirmScreen { align: center middle; }
@@ -187,6 +211,7 @@ class ActionConfirmScreen(ModalScreen):
     #summary { margin-bottom: 1; }
     .detail { color: $text-muted; }
     #note { color: $text-muted; margin-top: 1; margin-bottom: 1; }
+    #click-hint { color: $warning; margin-bottom: 1; }
     """
 
     def __init__(self, request) -> None:
@@ -208,6 +233,9 @@ class ActionConfirmScreen(ModalScreen):
                 yield Static(line, classes="detail", markup=False)
             yield Static(f"Allowing covers this one action only. No answer in {r.timeout_s:.0f} s means Deny.",
                          id="note")
+            hint = Static(self.CLICK_HINT, id="click-hint", markup=False)
+            hint.display = not _focus_reports_seen(self.app)
+            yield hint
             yield Button("Deny", variant="primary", id="deny")
             yield AllowOnceButton("Allow once", variant="error", id="allow")
 
@@ -223,8 +251,13 @@ class ActionConfirmScreen(ModalScreen):
 
     def disarm(self) -> None:
         """Ignore mouse clicks on Allow for ARM_DELAY_S from now (keys still count).
-        On open, on resume (a screen above closed) and on any app focus change."""
+        On open, on resume (a screen above closed) and on any app focus change
+        or focus report (the first one also hides CLICK_HINT)."""
         self.pointer_armed = False
+        try:
+            self.query_one("#click-hint").display = not _focus_reports_seen(self.app)
+        except Exception:
+            pass
         if self._arm_timer is not None:
             self._arm_timer.stop()
         self._arm_timer = self.set_timer(self.ARM_DELAY_S, self._arm)
@@ -233,9 +266,12 @@ class ActionConfirmScreen(ModalScreen):
         # Runs in the timer's task: must not raise (Textual would end the app).
         # Not armed while the app is unfocused or another screen is on top;
         # the focus change or the resume disarms again and restarts the timer.
+        # Never armed before the terminal has reported a focus change: the
+        # first report disarms again and restarts the timer.
         self._arm_timer = None
         try:
-            self.pointer_armed = bool(self.app.app_focus) and self.is_active
+            self.pointer_armed = (_focus_reports_seen(self.app) and bool(self.app.app_focus)
+                                  and self.is_active)
         except Exception:
             self.pointer_armed = False
 
@@ -303,6 +339,8 @@ class MeiTUI(App):
         self._ui_thread_id: Optional[int] = None
         self._confirmer = None
         self._action_confirms: dict = {}
+        # Phase 1a-f: True once the terminal has sent an AppFocus/AppBlur.
+        self.focus_reports_seen = False
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -361,14 +399,22 @@ class MeiTUI(App):
         )
 
     def on_unmount(self) -> None:
+        # The confirmer closes while stdout still tees into the run log: a
+        # worker waiting on a dialog wakes with "unavailable", and the
+        # executor's decision line for it is written before the console
+        # streams come back and before the process can end (MeiWorker is a
+        # daemon). A bounded wait on the UI thread: finishing the decision
+        # needs nothing from it (post_message never blocks). A line written
+        # later still reaches the run log (run_logger.print_logged).
+        from ..security.permission import set_confirmer, wait_for_decisions
+        set_confirmer(None)
+        if self._confirmer is not None:
+            self._confirmer.close()   # wakes a worker waiting for an answer: not allowed
+        wait_for_decisions(_DECISION_LOG_WAIT_S)
         sys.stdout = self._original_stdout
         sys.stderr = self._original_stderr
         if self._logging_handler:
             logging.root.removeHandler(self._logging_handler)
-        from ..security.permission import set_confirmer
-        set_confirmer(None)
-        if self._confirmer is not None:
-            self._confirmer.close()   # wakes a worker waiting for an answer: not allowed
         self._cmd_queue.put(None)  # shutdown signal to worker
 
     def _bootstrap_agent(self) -> None:
@@ -432,14 +478,21 @@ class MeiTUI(App):
 
         self.push_screen(screen, _after)
 
-    # AppFocus/AppBlur reach only the App. The dialogs also watch app_focus,
-    # but an AppFocus that does not change it (no AppBlur came first) would
-    # not reach them that way.
+    # AppFocus/AppBlur come only from a terminal that reports focus changes
+    # (DECSET 1004; Textual's Windows driver ignores the console's own
+    # FOCUS_EVENT records). Until one has come the dialogs take keys only for
+    # "Allow once" (ActionConfirmScreen.CLICK_HINT). They reach only the App:
+    # the dialogs also watch app_focus, but an AppFocus that does not change
+    # it (no AppBlur came first) would not reach them that way.
     def on_app_focus(self, event: events.AppFocus) -> None:
-        self._disarm_action_confirms()
+        self.focus_reports_seen = True
+        self._disarm_action_confirms()       # before the log line: the guard must not depend on it
+        print("[TUI] app focus regained")
 
     def on_app_blur(self, event: events.AppBlur) -> None:
+        self.focus_reports_seen = True
         self._disarm_action_confirms()
+        print("[TUI] app focus lost")
 
     def _disarm_action_confirms(self) -> None:
         for screen in list(self._action_confirms.values()):

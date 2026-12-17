@@ -41,6 +41,12 @@ import importlib
 # (llama_log_set) through Python logging to sys.stderr, which is the run
 # logger's tee (run log + trace pane in the TUI, console + run log headless).
 # verbose=False still keeps llama-cpp-python's Python-level prints quiet.
+# Accepted side effect: llama.cpp C code that writes straight to fd 2 on an
+# error path, bypassing llama_log_set (e.g. gguf_init_from_file's "invalid
+# magic characters" for a file that is not a GGUF; seen with 0.3.4's CPU
+# build), now reaches the console (in the TUI, over the screen Textual draws)
+# instead of NUL. Error paths only, and Mei's own "Failed to load model [...]"
+# line, printed to sys.stdout, still reaches the run log.
 _llama_log = logging.getLogger("Mei.llama_cpp")
 
 # ggml_log_level of the vendored llama.cpp (site-packages/include/ggml.h:560):

@@ -1,5 +1,5 @@
 @echo off
-REM Double-click friendly wrapper for run_and_watch.ps1 — bypasses PowerShell's
+REM Double-click friendly wrapper for run_and_watch.ps1 -- bypasses PowerShell's
 REM default execution-policy restriction just for this one script, no
 REM permanent system change.
 REM

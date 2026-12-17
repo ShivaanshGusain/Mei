@@ -21,6 +21,7 @@ from .debug.logger import get_execution_logger
 from .handlers import register_all_tools #[TODO]
 from ..security.tool_policy import tool_disabled_message, disabled_tools
 from ..security.permission import USER_DECISION_CODES, gate_call, strip_model_consent
+from ..core.run_logger import print_logged
 
 
 DEFAULT_STEP_DELAY = 0.1
@@ -249,7 +250,10 @@ class PlanExecutor:
             if refusal.error_code not in USER_DECISION_CODES:
                 # Refused without asking (protected_process). Asked calls are
                 # logged with their decision by _emit_permission_event.
-                print(f"[PermissionGate] {action}: {refusal.error_code}")
+                try:
+                    print_logged(f"[PermissionGate] {action}: {refusal.error_code}")
+                except Exception:
+                    pass
             return ActionResult(success=False, error=refusal.error, error_code=refusal.error_code,
                                 data=refusal.data, method_used="permission_gate")
 
@@ -275,14 +279,32 @@ class PlanExecutor:
         return self._is_executing
     
 def _emit_permission_event(event_name: str, **data) -> None:
-    if event_name == "CONFIRMATION_RECEIVED":
-        # Phase 1a-f3: every decision on an asked call (approved, denied,
-        # timeout, cancelled, unavailable, stale, ...) goes to the run log, which
-        # tees stdout, with what it was about; the trace pane keeps no record.
-        summary = " ".join(str(data.get("summary", "")).splitlines())
-        print(f"[PermissionGate] {data.get('action')}: {data.get('decision')} | {summary} "
-              f"| request {data.get('request_id')}")
-    emit(EventType[event_name], source="PermissionGate", **data)
+    try:
+        emit(EventType[event_name], source="PermissionGate", **data)
+    finally:
+        if event_name == "CONFIRMATION_RECEIVED":
+            # Phase 1a-f3: every decision on an asked call (approved, denied,
+            # timeout, cancelled, unavailable, stale, ...) goes to the run log
+            # with what it was about; the trace pane keeps no record. After the
+            # event, and never raising: a console that can't print the path
+            # (cp1252) must not cost the event. print_logged also writes the
+            # line straight to the run log when stdout no longer tees into it
+            # (the TUI exiting while this worker finishes the call).
+            try:
+                print_logged(permission_decision_line(data))
+            except Exception:
+                pass
+
+
+def permission_decision_line(data: Dict[str, Any]) -> str:
+    """The run-log line for one CONFIRMATION_RECEIVED:
+    '[PermissionGate] <tool>: <decision> (<error_code>) | <summary> | request <id>',
+    without '(<error_code>)' for an approval. The error code is the one the
+    refusal lines before 1a-f3 showed, so a grep for it still finds them."""
+    summary = " ".join(str(data.get("summary", "")).splitlines())
+    decision, code = data.get("decision"), data.get("error_code")
+    outcome = f"{decision} ({code})" if code else f"{decision}"
+    return f"[PermissionGate] {data.get('action')}: {outcome} | {summary} | request {data.get('request_id')}"
 
 _executor_instance:Optional[PlanExecutor] = None
 
