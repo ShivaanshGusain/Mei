@@ -9,7 +9,8 @@ from ..fs_request import requested_fs_type, CREATE_TOOL_TYPES, LEGACY_CREATE_TOO
 # Domains verify_step() actually has a real, domain-specific check for.
 # "utility"/"input"/"unknown" steps (e.g. wait, hotkey) fall through to the
 # trivial "nothing to check, assume ok" case below and are not, by themselves,
-# evidence that the user's goal was achieved.
+# evidence that the user's goal was achieved (1a-f4: a path their tool itself
+# reported still is, in any domain; see check_step).
 _VERIFIABLE_DOMAINS = {"app", "window", "web", "file"}
 
 # A tool verifier's positive verdict confirms a step only at this confidence:
@@ -70,6 +71,30 @@ def _check_created(step: IntentStep, action: str, result: ActionResult) -> Tuple
     return (True, f"'{resolved}' exists", True)
 
 
+def _reported_path_seen(result: ActionResult) -> Optional[str]:
+    """What the disk shows for a path the tool itself reported (1a-f4), as a
+    check reason, or None when that confirms nothing. The same keys, order and
+    reasons as the file branch of check_step: a delete (method recycle_bin) is
+    confirmed when its path is gone, a move or download when its destination
+    exists, any other tool when its path, else its new_cwd, exists. Only
+    evidence: a path that contradicts the tool does not fail the step here."""
+    data = result.data if isinstance(result.data, dict) else {}
+    if data.get("method") == "recycle_bin":
+        gone = data.get("path")
+        if isinstance(gone, str) and gone and not os.path.exists(gone):
+            return f"'{gone}' no longer exists"
+        return None
+    if data.get("destination"):
+        dest = data["destination"]
+        if isinstance(dest, str) and os.path.exists(dest):
+            return f"'{dest}' exists"
+        return None
+    reported = data.get("path") or data.get("new_cwd")
+    if isinstance(reported, str) and reported and os.path.exists(reported):
+        return f"'{os.path.abspath(reported)}' exists"
+    return None
+
+
 def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext,
                action: Optional[str] = None) -> Tuple[bool, str, bool]:
     """
@@ -77,12 +102,15 @@ def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext
     Step 2: A create tool (by `action`, whatever the step's domain) must have
             made the type the step asked for (1a.8).
     Step 3: Check domain-specific verification signals.
-    Step 4: If no domain-specific check applies, return (True, "Success")
+    Step 4: If no domain-specific check applies, a path the tool itself
+            reported is checked, whatever the step's domain (1a-f4); otherwise
+            return (True, "Success")
 
     Returns (ok, reason, checked). `checked` is True only when a real
     inspection ran (1a.6): a pass with checked=False means "nothing
     contradicted it", not "confirmed". A pass that was checked says what was
-    seen instead of "Success".
+    seen instead of "Success". Step 4 never fails a step: ok/fail still
+    depends on the domain branches only.
 
     `action` is the tool that ran; callers that don't pass it get the checks
     as before.
@@ -159,6 +187,12 @@ def check_step(step: IntentStep, result: ActionResult, context: ExecutionContext
       if path:
           return (True, f"Planned path '{resolved}' exists; the tool reported no path", False)
         
+    # 1a-f4 (F4/F10): what ran decides the evidence, not the step's domain
+    # label. change_directory's new_cwd counted in a 'file' step and not in a
+    # 'system' one, so the same command was stored verified or not at random.
+    seen = _reported_path_seen(result)
+    if seen:
+        return (True, seen, True)
     return (True, "Success", False)
 
 

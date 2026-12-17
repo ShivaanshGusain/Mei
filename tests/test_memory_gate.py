@@ -7,6 +7,8 @@
 - One rule for both outcomes: a success counts as verified only if every step
   was confirmed, and every failure counts.
 - A new goal's verified_total_count counts only a verified first attempt.
+- 1a-f4: a path the tool itself reported is checked in any step domain, so
+  the same call is not verified or not by Phi's domain label (F4, F10).
 
 Runs on any OS: evaluator.py, microplanner.py, episodic.py and procedural.py
 are the real code, loaded from their files with stand-ins for the Windows-only
@@ -428,3 +430,111 @@ def test_taught_steps_never_count_as_verified(evaluator):
     # TUI teach-save records carry no evidence (tui.py): never admitted as verified.
     taught = [{"action": "hotkey", "step_domain": "taught", "success": True}]
     assert evaluator.attempt_is_verified(taught, failed=False) is False
+
+
+# ── 1a-f4: evidence from what ran, not Phi's domain label (F4, F10) ──────────
+# Step 1 of every Phase 1a Windows run (harness_runs/p1a, 2026-12-16: 35 runs
+# labelled it 'file', 6 'system') was this call with this result; it counted as
+# verified only in the 'file' runs. Here the Desktop is a folder in tmp_path.
+
+RECORDED_MENU = ["create_folder", "change_directory", "open_folder", "create_file", "rename_or_move"]
+
+
+def recorded_step1(desktop, domain):
+    step = IntentStep(step_id=1, description="Navigate to User Desktop",
+                      expected_output="User Desktop directory is reached", domain=domain,
+                      parameters={"path": str(desktop)})
+    call = {"action": "change_directory", "parameters": {"path": str(desktop)}}
+    result = lambda: ActionResult(success=True, method_used="context",
+                                  data={"old_cwd": "C:\\Users\\Asus\\Projects\\Mei", "new_cwd": str(desktop)})
+    return step, call, result
+
+
+@pytest.mark.parametrize("domain", ["file", "system"])
+def test_the_recorded_navigate_step_is_verified_in_either_domain(evaluator, tmp_path, domain):
+    desktop = tmp_path / "Desktop"; desktop.mkdir()
+    step, _, result = recorded_step1(desktop, domain)
+    got = evaluator.check_step(step, result(), None, action="change_directory")
+    assert got == (True, f"'{desktop}' exists", True)
+    evidence = evaluator.step_evidence(result(), got[2], got[1])
+    assert evidence == {"level": "verified", "confidence": None, "reason": f"'{desktop}' exists",
+                        "source": "step_check"}
+    verdict = evaluator.observation_verdict(evidence)
+    assert verdict.verified is True and verdict.reason == f"'{desktop}' exists"
+
+
+@pytest.mark.parametrize("domain", ["file", "system"])
+def test_the_recorded_plan_is_stored_verified_in_either_domain(mp, monkeypatch, tmp_path, domain):
+    monkeypatch.setattr(mp.mod, "build_step_prompt", lambda s, c: ("PROMPT", RECORDED_MENU))
+    desktop = tmp_path / "Desktop"; desktop.mkdir()
+    step1, call1, result1 = recorded_step1(desktop, domain)
+    step2 = IntentStep(step_id=2, description="Create a new folder named mei_harness_c891356a",
+                       expected_output="", domain="file")
+    call2 = {"action": "create_folder", "parameters": {"path": str(desktop / "mei_harness_c891356a")}}
+    executor = ScriptedExecutor(change_directory=result1)
+    assert run(mp, [(step1, call1), (step2, call2)], executor) is True
+    (episode,) = mp.episodes
+    assert episode["verified"] is True
+    assert [d["evidence"] for d in executed(mp)] == ["verified", "verified"]
+
+
+def test_a_replayed_system_navigate_step_now_counts_as_verified(mp, monkeypatch, tmp_path):
+    # F10: Tier 2 replays the stored step with its stored 'system' label, so
+    # the goal's verified stats never moved.
+    monkeypatch.setattr(mp.mod, "build_step_prompt", lambda s, c: ("PROMPT", RECORDED_MENU))
+    desktop = tmp_path / "Desktop"; desktop.mkdir()
+    step1, call1, result1 = recorded_step1(desktop, "system")
+    step2, call2 = folder_step(desktop, step_id=2)
+    ctx = Ctx(current_window=SimpleNamespace(title="Desktop"), matched_goal_id="g1")
+    assert run(mp, [(step1, call1), (step2, call2)], ScriptedExecutor(change_directory=result1), ctx) is True
+    assert mp.stats == [("g1", {"success": True, "duration_ms": 0.0, "verified": True})]
+
+
+@pytest.mark.parametrize("domain", ["system", "app", "window", "web", "input", "utility", "unknown"])
+def test_a_tool_that_reported_no_path_stays_unchecked_in_any_domain(evaluator, tmp_path, domain):
+    there = tmp_path / "notes.txt"; there.write_text("x", encoding="utf-8")
+    ctx = Ctx(current_window=object(), current_window_title="", current_url="")
+    step = ns_step(domain, description="Save notes.txt", parameters={"path": str(there)})
+    for action, result in (("hotkey", ok(keys="ctrl+s")), ("type_text", ok(text="hi", chars=2)),
+                           ("launch_app", ok(pid=1, process_name="notepad.exe")),
+                           ("get_cwd", ok(cwd=str(tmp_path), exists=True)),
+                           ("focus_window", ok(hwnd=1, title="notes.txt - Notepad"))):
+        got = evaluator.check_step(step, result, ctx, action=action)
+        assert got == (True, "Success", False), (domain, action, got)
+        assert evaluator.step_evidence(result, got[2], got[1])["level"] == "none"
+
+
+@pytest.mark.parametrize("domain", ["system", "app", "web", "input", "unknown"])
+def test_what_a_reported_path_shows_outside_the_file_domain(evaluator, tmp_path, domain):
+    folder = tmp_path / "work"; folder.mkdir()
+    moved = tmp_path / "moved.txt"; moved.write_text("x", encoding="utf-8")
+    still_there = tmp_path / "kept.txt"; still_there.write_text("x", encoding="utf-8")
+    ctx = Ctx(current_window=object(), current_window_title="", current_url="")
+    step = ns_step(domain)
+    cases = [  # (action, result, expected check_step result)
+        ("open_folder", ok(path=str(folder), opened_in_explorer=True, old_cwd="C:/", new_cwd=str(folder)),
+         (True, f"'{folder}' exists", True)),
+        ("read_file", ok(path=str(still_there), content="x"), (True, f"'{still_there}' exists", True)),
+        ("rename_or_move", ok(source=str(tmp_path / "a.txt"), destination=str(moved)),
+         (True, f"'{moved}' exists", True)),
+        ("delete_path", ok(path=str(tmp_path / "gone"), method="recycle_bin"),
+         (True, f"'{tmp_path / 'gone'}' no longer exists", True)),
+        # Contradicting paths are no evidence, and outside the file branch no failure either (as before).
+        ("delete_path", ok(path=str(still_there), method="recycle_bin"), (True, "Success", False)),
+        ("change_directory", ok(old_cwd="C:/", new_cwd=str(tmp_path / "missing")), (True, "Success", False)),
+        ("download_file", ok(url="https://x/y.zip", destination=str(tmp_path / "y.zip")), (True, "Success", False)),
+    ]
+    for action, result, want in cases:
+        assert evaluator.check_step(step, result, ctx, action=action) == want, (domain, action)
+
+
+def test_the_domain_checks_still_decide_ok_or_fail(evaluator, tmp_path):
+    folder = tmp_path / "work"; folder.mkdir()
+    opened = ok(path=str(folder), opened_in_explorer=True, new_cwd=str(folder))
+    notepad = Ctx(current_window=object(), current_window_title="Untitled - Notepad", current_url="")
+    got = evaluator.check_step(ns_step("window", target="Explorer"), opened, notepad, action="open_folder")
+    assert got[0] is False and "does not match target 'Explorer'" in got[1]
+    got = evaluator.check_step(ns_step("app"), opened, Ctx(), action="open_folder")
+    assert got == (False, "No active window found after app operation", True)
+    got = evaluator.check_step(ns_step("window", target="notepad"), opened, notepad, action="open_folder")
+    assert got == (True, "Foreground window 'Untitled - Notepad' matches 'notepad'", True)
