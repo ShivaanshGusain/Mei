@@ -21,6 +21,7 @@ overwritten.
 from __future__ import annotations
 
 import faulthandler
+import os
 import sys
 import threading
 import traceback
@@ -94,15 +95,20 @@ def install_run_logging(stack_dump_interval: float = 20.0) -> Path:
     in the main thread AND background threads are captured there too — even
     if the process or the TUI itself dies before you can read the console.
 
-    Also starts a periodic `faulthandler.dump_traceback_later()`: every
-    `stack_dump_interval` seconds, the exact stack of EVERY thread is written
-    to logs/run_<timestamp>_stacks.log. This runs inside the process itself —
+    With MEI_STACK_DUMPS=1 (off by default; run_and_watch.ps1 sets it for
+    the Mei it launches) it also starts a periodic
+    `faulthandler.dump_traceback_later()`: every `stack_dump_interval`
+    seconds, the exact stack of EVERY thread is written to
+    logs/run_<timestamp>_stacks.log. This runs inside the process itself —
     no external tool, no attach/admin-rights concerns the way py-spy can hit
     on Windows — so if the process hangs, the last dump before it went quiet
     shows exactly which line every thread was on, automatically, with zero
     extra steps at debug time. A periodic snapshot isn't proof of a hang by
     itself (a long model load will legitimately show up in a few dumps in a
     row) — it's evidence to read alongside the regular log, not a verdict.
+    It is opt-in because the dumper reads other threads' frames without the
+    GIL, and both native TUI crashes on 2026-12-16 (python311.dll 0xc0000005,
+    same offset) happened while it was writing (Phase 1a-f2, F6).
 
     Returns the log file path. Safe to call more than once (reuses the same
     files for the process's lifetime).
@@ -126,7 +132,7 @@ def install_run_logging(stack_dump_interval: float = 20.0) -> Path:
         threading.__excepthook__(args)
     threading.excepthook = _thread_excepthook
 
-    if _stacks_file is None and _log_path is not None:
+    if stack_dumps_enabled() and _stacks_file is None and _log_path is not None:
         _stacks_path = _log_path.with_name(_log_path.stem + "_stacks.log")
         _stacks_file = open(_stacks_path, "a", encoding="utf-8", buffering=1)
         faulthandler.dump_traceback_later(
@@ -134,8 +140,16 @@ def install_run_logging(stack_dump_interval: float = 20.0) -> Path:
         )
 
     print(f"[RunLogger] Logging this run to {_log_path}")
-    print(f"[RunLogger] Periodic thread stacks (every {stack_dump_interval:.0f}s) -> {_stacks_path}")
+    if _stacks_file is not None:
+        print(f"[RunLogger] Periodic thread stacks (every {stack_dump_interval:.0f}s) -> {_stacks_path}")
+    else:
+        print("[RunLogger] Periodic thread stacks off (MEI_STACK_DUMPS=1 turns them on)")
     return _log_path
+
+
+def stack_dumps_enabled() -> bool:
+    """MEI_STACK_DUMPS=1 (exactly "1"): periodic all-thread stack dumps."""
+    return os.environ.get("MEI_STACK_DUMPS") == "1"
 
 
 def get_log_path() -> Optional[Path]:

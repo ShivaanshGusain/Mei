@@ -11,7 +11,10 @@ notice in time and run py-spy yourself mid-freeze.
 Mei's run_logger.py also writes a periodic faulthandler stack dump of every
 thread every ~20s into logs/run_<timestamp>_stacks.log, in-process — that one
 needs no external tool or admin rights at all, and is often the fastest way
-to see exactly where a hang is.
+to see exactly where a hang is. Mei does that only with MEI_STACK_DUMPS=1
+(off by default since the dumper was writing when the TUI crashed natively,
+2026-12-16); this script sets it for the Mei process it launches, not for
+your shell.
 
 It can also optionally drive Sysinternals Process Monitor for OS-level
 "what process/file/registry activity happened" tracing, and ProcDump for a
@@ -89,8 +92,20 @@ if (-not $useProcdump) {
 $startBefore = Get-Date
 $appArgs = if ($Mode -eq "headless") { @("app.py", "--headless") } else { @("app.py") }
 
-Write-Host "Launching Mei ($Mode)..." -ForegroundColor Cyan
-$meiProc = Start-Process -FilePath $python -ArgumentList $appArgs -PassThru
+Write-Host "Launching Mei ($Mode) with periodic stack dumps (MEI_STACK_DUMPS=1)..." -ForegroundColor Cyan
+# The child copies this environment when it starts; put the shell's own value
+# back right after, so a later Mei started from this shell is not affected.
+$prevStackDumps = $env:MEI_STACK_DUMPS
+$env:MEI_STACK_DUMPS = "1"
+try {
+    $meiProc = Start-Process -FilePath $python -ArgumentList $appArgs -PassThru
+} finally {
+    if ($null -eq $prevStackDumps) {
+        Remove-Item Env:MEI_STACK_DUMPS -ErrorAction SilentlyContinue
+    } else {
+        $env:MEI_STACK_DUMPS = $prevStackDumps
+    }
+}
 Write-Host "Mei PID: $($meiProc.Id)"
 
 # ---- 3. Find the run log this process just created --------------------------
@@ -167,6 +182,8 @@ try {
     $stacksGuess = if ($logFile) { [System.IO.Path]::ChangeExtension($logFile, $null).TrimEnd('.') + "_stacks.log" } else { $null }
     if ($stacksGuess -and (Test-Path $stacksGuess)) {
         Write-Host "Periodic stacks:  $stacksGuess  (faulthandler — every thread's exact line, every ~20s)"
+    } elseif ($logFile) {
+        Write-Host "Periodic stacks:  none written (needs MEI_STACK_DUMPS=1 in Mei's environment)" -ForegroundColor DarkYellow
     }
     Get-ChildItem "logs\hang_dumps\hang_*.log" -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Host "py-spy dump:      $($_.FullName)"
