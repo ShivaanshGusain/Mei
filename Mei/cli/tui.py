@@ -62,8 +62,10 @@ class TUIPrintCapture(io.TextIOBase):
     Buffers partial writes until newline (print() calls write() multiple
     times per line), then posts a complete AgentPrint message.
 
-    Note: llama.cpp writes directly to C-level fd 1/2 — those bypass this
-    wrapper entirely. They are silenced via verbose=False in engine.py.
+    Note: llama.cpp's own log reaches this wrapper through engine.py's
+    llama_log_set callback (Python logging -> sys.stderr). engine.py also
+    stops llama-cpp-python from pointing fds 1/2 at NUL while a model loads:
+    Textual draws on fd 1, and its output thread died on that (F5).
     """
 
     def __init__(self, app: "MeiTUI") -> None:

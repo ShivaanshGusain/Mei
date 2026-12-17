@@ -24,6 +24,165 @@ from typing import List, Dict, Optional, Any, Union
 import threading
 import json
 import os
+import sys
+import ctypes
+import logging
+import importlib
+
+
+# ── llama.cpp and the console (Phase 1a-f1) ──────────────────────────────────
+# With verbose=False, llama-cpp-python 0.3.4 wraps backend init and EVERY model
+# load in _utils.suppress_stdout_stderr (llama.py:201, _internals.py:50), which
+# os.dup2()s NUL onto fds 1 and 2 for the whole process (_utils.py:37-38).
+# Textual's output thread keeps writing the screen to sys.__stdout__ (fd 1);
+# on Windows that write fails with WinError 1, the thread dies and the TUI
+# freezes for good (F5, logs/run_20261216_131231.log). So Mei makes that
+# context manager a no-op, once, at import, and routes llama.cpp's own log
+# (llama_log_set) through Python logging to sys.stderr, which is the run
+# logger's tee (run log + trace pane in the TUI, console + run log headless).
+# verbose=False still keeps llama-cpp-python's Python-level prints quiet.
+_llama_log = logging.getLogger("Mei.llama_cpp")
+
+# ggml_log_level of the vendored llama.cpp (site-packages/include/ggml.h:560):
+# NONE 0, DEBUG 1, INFO 2, WARN 3, ERROR 4, CONT 5 (continues the previous
+# message). llama_cpp/_logger.py maps an older enum (INFO 1 .. DEBUG 4), so its
+# own callback shows WARN lines but hides ERROR lines when not verbose.
+_GGML_LOG_LEVELS = {0: logging.INFO, 1: logging.DEBUG, 2: logging.INFO,
+                    3: logging.WARNING, 4: logging.ERROR}
+_GGML_LOG_CONT = 5
+
+
+def _llm_verbose() -> bool:
+    """MEI_LLM_VERBOSE=1: llama.cpp prints its buffer sizes, graph splits and
+    per-call timings (experiments only; noisy). Read per model load."""
+    return os.environ.get("MEI_LLM_VERBOSE") == "1"
+
+
+class _StderrNow(logging.Handler):
+    """Writes a record to whatever sys.stderr is at that moment (like logging's
+    last-resort handler): the run logger's tee, never a file descriptor."""
+    _mei_llama_stderr = True   # marks the one handler Mei adds to _llama_log
+
+    def emit(self, record) -> None:
+        try:
+            sys.stderr.write(self.format(record) + "\n")
+        except Exception:
+            pass
+
+
+class _LlamaLogRouter:
+    """llama.cpp's log callback: joins the pieces C sends into lines and logs
+    each line on _llama_log at its llama.cpp level (MEI_LLM_VERBOSE=1: all of
+    them; otherwise warnings and errors)."""
+
+    def __init__(self, logger: logging.Logger):
+        self._logger = logger
+        self._lock = threading.Lock()
+        self._buf = ""
+        self._level = logging.INFO
+
+    def __call__(self, level, text, user_data) -> None:
+        # Called from C: an exception can't propagate (ctypes would print it).
+        try:
+            self.feed(level, text)
+        except Exception:
+            pass
+
+    def feed(self, level: int, text) -> None:
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", errors="replace")
+        lines = []
+        with self._lock:
+            if level != _GGML_LOG_CONT:
+                if self._buf:            # a new message ends an unfinished line
+                    lines.append((self._level, self._buf))
+                    self._buf = ""
+                self._level = _GGML_LOG_LEVELS.get(level, logging.INFO)
+            self._buf += text or ""
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                lines.append((self._level, line))
+        for lvl, line in lines:
+            if line.strip():
+                self._logger.log(lvl, line.rstrip())
+
+    def flush(self) -> None:
+        """Log a line C left unfinished (called after each model load)."""
+        with self._lock:
+            line, self._buf = self._buf, ""
+        if line.strip():
+            self._logger.log(self._level, line.rstrip())
+
+
+def _no_fd_swap_enter(self):
+    return self
+
+
+def _no_fd_swap_exit(self, *exc_info):
+    return None   # never swallows an exception
+
+
+def _guard_llama_fds(utils_mod, *users) -> bool:
+    """Make utils_mod.suppress_stdout_stderr a no-op for every module that uses
+    it. False (nothing patched) when the library no longer looks like 0.3.4:
+    the class is gone, or a module that loads models (llama, _internals) no
+    longer uses that very class."""
+    cls = getattr(utils_mod, "suppress_stdout_stderr", None)
+    if not isinstance(cls, type) or not callable(getattr(cls, "__enter__", None)):
+        return False
+    if not users or any(getattr(m, "suppress_stdout_stderr", None) is not cls for m in users):
+        return False
+    cls.__enter__ = _no_fd_swap_enter
+    cls.__exit__ = _no_fd_swap_exit
+    return True
+
+
+def _install_llama_output_guard():
+    """Once per process (idempotent): stop llama-cpp-python from swapping the
+    console's file descriptors and route llama.cpp's log to _llama_log.
+    Returns (fds guarded, the router or None)."""
+    if not any(getattr(h, "_mei_llama_stderr", False) for h in _llama_log.handlers):
+        _llama_log.addHandler(_StderrNow())
+    _llama_log.propagate = False          # the TUI's root handler would repeat it
+    _llama_log.setLevel(logging.DEBUG if _llm_verbose() else logging.WARNING)
+
+    lib = sys.modules.get("llama_cpp")   # imported above (a stub in some tests)
+    try:
+        guarded = _guard_llama_fds(importlib.import_module("llama_cpp._utils"),
+                                   importlib.import_module("llama_cpp.llama"),
+                                   importlib.import_module("llama_cpp._internals"))
+        why = "_utils.suppress_stdout_stderr is missing or not the one llama.py and _internals.py use"
+    except Exception as e:                # a stub llama_cpp, another package layout
+        guarded, why = False, f"{type(e).__name__}: {e}"
+    if not guarded:
+        _llama_log.warning("[LLMEngine] can't stop llama-cpp-python %s from redirecting stdout/stderr (%s); "
+                           "models load with verbose=True instead",
+                           getattr(lib, "__version__", "?"), why)
+    try:
+        # Kept on the llama_cpp module as well as here: llama.cpp holds a raw
+        # pointer to the callback, which must outlive any re-import of this module.
+        router = getattr(lib, "_mei_log_router", None)
+        if router is None:
+            router = _LlamaLogRouter(_llama_log)
+            callback = lib.llama_log_callback(router)
+            lib.llama_log_set(callback, ctypes.c_void_p(0))
+            lib._mei_log_router, lib._mei_log_callback = router, callback
+    except Exception as e:
+        router = None
+        _llama_log.warning("[LLMEngine] llama.cpp's log stays with llama-cpp-python's own callback "
+                           "(prints to sys.stderr): %s: %s", type(e).__name__, e)
+    return guarded, router
+
+
+# True: llama-cpp-python can't swap fds 1/2 any more, so models load with
+# verbose=False. False (another library version, or a stub): verbose=True.
+_LLAMA_FDS_GUARDED, _llama_log_router = _install_llama_output_guard()
+_llama_log_callback = getattr(sys.modules.get("llama_cpp"), "_mei_log_callback", None)
+
+
+def _flush_llama_log() -> None:
+    if _llama_log_router is not None:
+        _llama_log_router.flush()
 
 
 # KV-cache element types Mei accepts for Phi: ggml_type ids for Llama(type_k=,
@@ -187,7 +346,8 @@ class LLMEngine:
             n_threads=self._threads,
             # MEI_LLM_VERBOSE=1: llama.cpp prints its buffer sizes, graph
             # splits and per-call timings (experiments only; noisy).
-            verbose=os.environ.get("MEI_LLM_VERBOSE") == "1",
+            # verbose=False would redirect fds 1/2 if the guard above failed.
+            verbose=_llm_verbose() or not _LLAMA_FDS_GUARDED,
             **_llama_context_kwargs(ctx_opts),
         )
 
@@ -211,7 +371,11 @@ class LLMEngine:
                       + ", ".join(f"{k} {v}" for k, v in ctx_opts.items()) + ")")
                 emit(event_type=EventType.LLM_LOADING, source=f"LLMEngine_{self._name}")
 
-                self._model = Llama(**self._llama_kwargs(ctx_opts))
+                _llama_log.setLevel(logging.DEBUG if _llm_verbose() else logging.WARNING)
+                try:
+                    self._model = Llama(**self._llama_kwargs(ctx_opts))
+                finally:
+                    _flush_llama_log()
 
                 self._model_loaded = True
                 # Report the n_ctx llama.cpp really uses (it pads the request),
