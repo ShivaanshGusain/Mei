@@ -22,12 +22,10 @@ from __future__ import annotations
 import io
 import logging
 import queue
-import shutil
 import sys
 import threading
 import time
 import traceback
-from pathlib import Path
 from typing import Optional
 
 from textual import events
@@ -925,26 +923,38 @@ class MeiTUI(App):
                 )
                 return
 
-        # 3. Release Kùzu singleton (Database holds the file lock)
+        from rich.markup import escape
+
+        # 3. Close the Kùzu connection and its Database, which holds the lock
+        # on the files (dropping the singleton left that to the GC).
         try:
-            import Mei.memory.graph.connection as _conn_mod
-            _conn_mod._instance = None
+            from ..memory.graph.connection import close_kuzu_connection
+            close_kuzu_connection()
             import gc
             gc.collect()
         except Exception as e:
-            trace.write(f"[yellow]Warning: Kùzu close: {e}[/yellow]")
+            trace.write(f"[yellow]Warning: Kùzu close: {escape(str(e))}[/yellow]")
 
-        # 4. Delete DB directory (the one the connection opened: MEI_KUZU_DIR
-        # when set, else kuzu.database_path)
+        # 4. Delete the database the connection opened (MEI_KUZU_DIR when set,
+        # else kuzu.database_path) and the files Kùzu keeps beside it. Since
+        # Kùzu 0.11 it is one file, and shutil.rmtree(ignore_errors=True)
+        # deleted nothing while this still said "Wiped" (1a-g3, N6).
         from ..core.config import kuzu_database_path
 
-        db_path = Path(kuzu_database_path())
+        db_path = kuzu_database_path()
         try:
-            shutil.rmtree(db_path, ignore_errors=True)
-            trace.write(f"[green]Wiped {db_path}[/green]")
+            from ..memory.graph.connection import delete_kuzu_database
+            left = delete_kuzu_database(db_path)
         except Exception as e:
-            trace.write(f"[red]Delete failed: {e}[/red]")
+            left = [f"{db_path} ({e})"]
+        if left:
+            # Not re-initialised: a new database beside a leftover .wal could
+            # take the old contents back.
+            trace.write(f"[red]Wipe incomplete, still there: {escape(', '.join(left))}[/red]  "
+                        "Close anything else that uses the memory (e.g. /graph, a harness run), then "
+                        "retry [bold]/wipe[/bold]; [bold]/restart[/bold] goes on without wiping.")
             return
+        trace.write(f"[green]Wiped {escape(str(db_path))}[/green]")
 
         # 5. Re-bootstrap schema
         try:
