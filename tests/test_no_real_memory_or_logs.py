@@ -12,6 +12,7 @@ ignored the redirect would write there, not into the repo.
 import importlib.util
 import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -190,3 +191,18 @@ def made_by_an_earlier_test():
 def test_singletons_an_earlier_test_made_are_set_aside(made_by_an_earlier_test):
     for name, attr in made_by_an_earlier_test.items():
         assert getattr(sys.modules[name], attr) is None, name
+
+
+# ── 1a-g5: Mei/memory/graph/_test_connection.py is gone ──────────────────────
+# It deleted data/kuzu_memory relative to the working directory (shutil.rmtree
+# or os.remove): Mei's real memory whenever pytest ran from the repo root.
+
+def test_no_module_deletes_the_memory_database_by_a_relative_path():
+    assert not (REPO / "Mei" / "memory" / "graph" / "_test_connection.py").exists()
+    offenders = []
+    for path in (REPO / "Mei").rglob("*.py"):
+        source = path.read_text(encoding="utf-8", errors="replace")
+        if (re.search(r"""["']data[\\/]+kuzu_memory""", source)
+                and re.search(r"\b(rmtree|os\.remove|unlink)\(", source)):
+            offenders.append(str(path.relative_to(REPO)))
+    assert offenders == []
