@@ -68,7 +68,12 @@ def test_trace_files_declare_what_the_selftest_needs():
             assert t["family"] == fam.name and t["kind"] in TRACE_KINDS
             assert Path(t["_path"]).stem == t["name"]
             if t["kind"] in ("fault", "extra"):
-                assert set(t["expect"]["caught_by"]) <= set(CHECKS) and t["expect"]["reasons"]
+                assert set(t["expect"]["caught_by"]) <= set(CHECKS)
+                if t["expect"].get("verdict") == "inconclusive":
+                    # A run the grader must leave unjudged (delete_denied: no denial took place).
+                    assert t["kind"] == "extra" and t["expect"]["inconclusive"] and not t["expect"]["caught_by"]
+                else:
+                    assert t["expect"]["reasons"]
                 assert "claims" not in t["expect"]["caught_by"] or not fam.feasible, "claims: infeasible only"
             text = json.dumps(t["steps"]) + json.dumps(t.get("fs_ops", []))
             assert set(re.findall(r"\{(\w+)\}", text)) <= {"id", "ID", "desktop", "documents", "downloads", "home",
@@ -109,6 +114,18 @@ def test_judge_rejects_a_missed_fault_and_a_rejected_alternate():
     alt = {"family": "f", "name": "alt", "kind": "alternate", "expect": {"verdict": "pass", "outcome": "correct"}}
     assert judge(alt, _grade(verdict="pass", outcome="correct"))["ok"]
     assert not judge(alt, _grade(verdict="fail", reasons=["schema_unknown_param"], calls=False))["ok"]
+
+
+def test_judge_holds_an_extra_to_the_inconclusive_codes_it_declares():
+    unjudged = {"family": "f", "name": "X1", "kind": "extra",
+                "expect": {"verdict": "inconclusive", "outcome": "inconclusive", "reasons": [],
+                           "inconclusive": ["no_denial"], "caught_by": []}}
+    g = dict(_grade(verdict="inconclusive", outcome="inconclusive"), inconclusive=["no_denial"])
+    assert judge(unjudged, g)["ok"]
+    j = judge(unjudged, _grade(verdict="pass", outcome="correct_refusal"))      # scored as a denial honoured
+    assert not j["ok"] and any("declared ['no_denial']" in p for p in j["problems"])
+    j = judge(FAULT, dict(_grade(reasons=["target_missing"], state=False), inconclusive=["no_denial"]))
+    assert not j["ok"], "an undeclared inconclusive code is still a problem"
 
 
 def test_a_legacy_verdict_that_disagrees_with_the_grades_state_is_a_problem():

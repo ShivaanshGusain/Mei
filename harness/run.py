@@ -21,15 +21,23 @@ shell).
 1b-09); --seeds 0,1,2 runs each of the --repeat slots once per seed, slot by
 slot (run folders <stamp>_<task>_<slot>_seed<N>). A seed listed twice runs
 twice in each slot: the summary's grader.seeds.same_seed_and_slot then says
-whether those runs proposed identical calls (W7; use --env sandbox, whose run
-id, and so the command, is the same for a slot under every seed). Real mode
-only (a mock run loads no model). In llama-cpp-python 0.3.4 seed 0 is its
-default seed, the one an unseeded run uses.
+whether those runs proposed identical calls. That needs --env sandbox, whose
+run id, and so the command, is the same for a slot under every seed (a live
+run's id is new every run). W7 is therefore
+    --env sandbox --seeds 0,0,1,1,2,2
+(DESIGN's "--seeds 0,1,2 --repeat 2" gives no slot a seed twice); a batch that
+can't compare anything says so before it starts, and its identical_calls is
+null. Real mode only (a mock run loads no model). In llama-cpp-python 0.3.4
+seed 0 is its default seed, the one an unseeded run uses.
 
 The batch summary keeps every key it had, with the same meaning; Phase 1b adds
 "grader" (harness/grader/report.py batch_summary), "runs" (one entry per run),
-"mei_env" (the MEI_* variables this shell passes to the runner) and "seeds"
-(the seeds requested, in order, or null).
+"mei_env" (the MEI_* variables the runners got, the run's own folder written
+<RUN_DIR> and a requested seed <SEED>), "mei_env_dropped" (the names of this
+shell's MEI_* variables the runners did not get: a sandbox run gets only those
+passed on purpose) and "seeds" (the seeds requested, in order, or null).
+grammar_requested, shell_enabled and llm_env describe what the runners got too
+(the effective environment, not this shell's).
 """
 from __future__ import annotations
 
@@ -39,8 +47,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from Mei.security.tool_policy import shell_enabled
-
+from .families import FAMILIES
 from .families.base import mei_env_of
 from .scoring import summarize
 from .supervisor import run_task
@@ -48,11 +55,70 @@ from .tasks import ENVS, MODES, REPO_ROOT, SEED_MAX, SEED_VAR, TASKS
 
 
 def llm_env(environ=None) -> dict:
-    """Phi context options set in this shell (Phase 1p A/B: MEI_INTENT_*,
-    MEI_LLM_VERBOSE). The runner inherits them; the effective values are in
-    each run's LLM_LOADED event."""
+    """Phi context options in an environment (Phase 1p A/B: MEI_INTENT_*,
+    MEI_LLM_VERBOSE); default this shell's. The summary passes the runners'
+    MEI_* set (a sandbox runner gets only what is passed on purpose); the
+    values Mei applied are in each run's LLM_LOADED event."""
     env = os.environ if environ is None else environ
     return {k: v for k, v in sorted(env.items()) if k.startswith("MEI_INTENT_") or k == "MEI_LLM_VERBOSE"}
+
+
+def runner_mei(spec) -> dict:
+    """The MEI_* variables a run's runner gets: its spec's environment (none
+    given: it inherits this shell's)."""
+    env = getattr(spec, "env", None)
+    return mei_env_of(env if isinstance(env, dict) else os.environ)
+
+
+def grammar_label(requested, effective: dict, passed: dict) -> str:
+    """grammar_requested: the tool-call grammar the runners got
+    (MEI_TOOL_GRAMMAR): --grammar's value; "mei_env:<v>" when --mei-env set
+    it; "inherited:<v>" from this shell (live and mock runs inherit it, a
+    sandbox run never does); "default" when they got none."""
+    value = effective.get("MEI_TOOL_GRAMMAR")
+    if value is None:
+        return "default"
+    if "MEI_TOOL_GRAMMAR" in passed:
+        return f"mei_env:{value}"
+    if requested and value == requested:
+        return requested
+    return f"inherited:{value}"
+
+
+def shell_on(effective: dict) -> bool:
+    """Mei's rule (Mei/security/tool_policy.py shell_enabled), on the runners' MEI_* set."""
+    return str(effective.get("MEI_ENABLE_SHELL", "")).strip() == "1"
+
+
+def batch_mei_env(runner_envs):
+    """The summary's "mei_env" from (MEI_* set, run folder, requested seed) per
+    run: the set the runners got, each run's own folder written <RUN_DIR> and
+    its requested seed <SEED> (as grader.mei_env writes them); "mixed" if runs
+    got different sets; {} with no runs."""
+    from .grader.report import mei_env_normalised
+    views = []
+    for mei, run_dir, seed in runner_envs:
+        view = mei_env_normalised(mei, Path(run_dir).absolute(), seed)
+        views.append(mei_env_normalised(view, run_dir, seed))     # a relative --out: MEI_LOG_DIR is relative
+    if not views:
+        return {}
+    return views[0] if all(v == views[0] for v in views) else "mixed"
+
+
+def seed_plan_notes(seeds, env) -> list:
+    """Why a seeded batch can't show whether one seed in one slot proposes the
+    same calls twice (W7: grader.seeds.same_seed_and_slot), if it can't."""
+    if not seeds:
+        return []
+    w7 = "W7 is --env sandbox --seeds 0,0,1,1,2,2"
+    notes = []
+    if len(set(seeds)) == len(seeds):
+        notes.append(f"no seed is listed twice, so no slot runs a seed twice: same_seed_and_slot compares "
+                     f"nothing ({w7})")
+    if env == "live":
+        notes.append(f"env live gives every run a new run id, so a slot's runs get different commands: "
+                     f"same_seed_and_slot compares nothing ({w7})")
+    return notes
 
 
 def parse_mei_env(items) -> dict:
@@ -167,8 +233,9 @@ def main() -> None:
         parser.error(f"use --seed/--seeds, not --mei-env {SEED_VAR}")
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    results, run_dirs = [], []
+    results, run_dirs, runner_envs = [], [], []
     plan = run_plan(args.repeat, seeds)
+    shell_mei = mei_env_of(os.environ)
     for n, (i, seed, suffix) in enumerate(plan, 1):
         run_dir = args.out / f"{stamp}_{args.task}_{suffix}"
         extra = {k: v for k, v in (("mode", args.mode), ("env", args.env), ("trace", args.trace),
@@ -176,6 +243,16 @@ def main() -> None:
                                    ("seed", seed)) if v is not None}
         spec = TASKS[args.task](run_dir, timeout_s=args.timeout, memory=args.memory,
                                 grammar=args.grammar, slot=i, **extra)
+        runner_envs.append((runner_mei(spec), run_dir, seed))
+        if n == 1:
+            env = ((getattr(spec, "identity", None) or {}).get("env") or args.env
+                   or (FAMILIES[args.task].default_env if args.task in FAMILIES else None))
+            dropped = sorted(set(shell_mei) - set(runner_envs[0][0]))
+            if dropped:
+                print(f"[harness] note: the runner does not get this shell's {', '.join(dropped)} "
+                      f"(pass one with --mei-env NAME=VALUE)")
+            for note in seed_plan_notes(seeds, env):
+                print(f"[harness] note: {note}")
         print(f"[harness] {args.task} #{i}/{args.repeat}" + (f" seed {seed} ({n}/{len(plan)})" if seeds else "")
               + f" -> {run_dir}")
         result = run_task(spec)
@@ -194,6 +271,7 @@ def main() -> None:
             print(f"[harness]   stray {stray['type']}: {stray['path']}")
 
     passed = sum(r.task_verdict == "pass" for r in results)
+    effective = runner_envs[0][0] if runner_envs else shell_mei
     summary = {
         "task": args.task,
         "attempts": len(results),
@@ -205,18 +283,21 @@ def main() -> None:
         # Runs that wrote something named with the run's id outside the target.
         "runs_with_strays": sum(bool(r.side_effects.get("strays")) for r in results),
         "strays_kept": sorted(p for r in results for p in r.cleanup.get("strays_kept", [])),
-        # Without --grammar the runner inherits this shell's MEI_TOOL_GRAMMAR,
-        # so record that rather than claiming Mei's default.
-        "grammar_requested": args.grammar or (f"inherited:{os.environ['MEI_TOOL_GRAMMAR']}"
-                                              if os.environ.get("MEI_TOOL_GRAMMAR") else "default"),
-        # 1a.2: the runner inherits this shell's MEI_ENABLE_SHELL.
-        "shell_enabled": shell_enabled(),
-        # Which Phase 1p arm this batch ran, so batches are not identified only
-        # by their --out folder name.
-        "llm_env": llm_env(),
+        # The grammar the runners got: --grammar, --mei-env, inherited from this
+        # shell (live, mock) or Mei's default (a sandbox run inherits nothing).
+        "grammar_requested": grammar_label(args.grammar, effective, mei_env),
+        # 1a.2: whether the runners got MEI_ENABLE_SHELL=1 (shell, or --mei-env).
+        "shell_enabled": shell_on(effective),
+        # Which Phase 1p arm this batch ran (the runners' MEI_INTENT_*), so
+        # batches are not identified only by their --out folder name.
+        "llm_env": llm_env(effective),
         "call_metrics": summarize([r.call_scores for r in results]),
-        # Phase 1b: every MEI_* the runner inherits from this shell (hermeticity, F8).
-        "mei_env": mei_env_of(os.environ),
+        # Phase 1b: every MEI_* the runners got (hermeticity, F8), each run's
+        # own folder <RUN_DIR> and its requested seed <SEED>.
+        "mei_env": batch_mei_env(runner_envs),
+        # This shell's MEI_* the runners did not get (names only): a sandbox run
+        # gets only what is passed on purpose.
+        "mei_env_dropped": sorted(set(shell_mei) - set(effective)),
         # Phase 1b-09: the seeds this batch requested (--seed/--seeds), in order.
         "seeds": seeds,
     }

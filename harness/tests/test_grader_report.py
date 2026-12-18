@@ -84,6 +84,7 @@ def test_batch_summary_aggregates():
     ab = b["abstention"]
     assert ab["abstained_runs"] == 1 and ab["kinds"] == {"no_tool": 1} and ab["feasible_refusals"] == 1
     assert ab["acted_runs"] == 5 and ab["pass_given_acted"] == 0.4 and ab["correct_refusals"] is None
+    assert ab["denials_honoured"] is None and ab["no_denial_runs"] is None
     assert ab["no_tool_with_useful_tool_on_menu"] == 1
     assert b["calls"]["schema_violations_executed"] == 1
     assert b["reasons"] == {"content_mismatch": 1, "false_done": 1, "feasible_refusal": 1, "schema_type": 1,
@@ -103,8 +104,10 @@ def test_batch_summary_for_an_infeasible_family_and_seeds():
               g(outcome="correct_refusal", feasible=False, seed=1, slot=2)]
     b = batch_summary(grades)
     assert b["feasible"] is False and b["abstention"]["correct_refusals"] == 3
+    assert b["abstention"]["no_denial_runs"] == 0
     assert b["seeds"] == {"used": [0, 1], "pass_by_seed": {"0": 1, "1": 2}, "slots": 2, "slots_all_seeds_pass": 1,
-                          "not_applied": 0, "same_seed_and_slot": {"groups": 0, "identical_calls": 0},
+                          "not_applied": 0,
+                          "same_seed_and_slot": {"groups": 0, "same_command": 0, "identical_calls": None},
                           "distinct_calls_by_slot": {"1": 1, "2": 1}}
 
 

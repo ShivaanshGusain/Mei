@@ -204,6 +204,39 @@ def test_a_mock_letter_case_alternate_passes_the_legacy_verdict_too(tmp_path, fa
     assert "sandbox_after" not in result.cleanup, "a passing run's sandbox isn't kept"
 
 
+def test_a_mock_run_gets_the_mei_variables_passed_on_purpose(tmp_path, monkeypatch):
+    # --mei-env in mock mode: the trace runner gets them (the fake tools and the
+    # grader read the world's MEI_* set), never silently dropped.
+    monkeypatch.delenv("MEI_ENABLE_SHELL", raising=False)
+    for builder in (lambda **kw: create_desktop_folder(tmp_path / "a", 60, mode="mock", **kw),
+                    lambda **kw: family_task("delete_file", tmp_path / "b", 60, mode="mock", **kw)):
+        assert builder(mei_env={"MEI_ENABLE_SHELL": "1"}).env["MEI_ENABLE_SHELL"] == "1"
+        assert "MEI_ENABLE_SHELL" not in builder().env
+        with pytest.raises(ValueError, match="MEI_"):
+            builder(mei_env={"PATH": "x"})
+        with pytest.raises(ValueError, match="seed="):
+            builder(mei_env={"MEI_LLM_SEED": "3"})
+    trace = {"family": "delete_denied", "name": "shell_delete", "kind": "extra",
+             "steps": [{"id": 1, "description": "Delete {id}.txt", "menu": ["run_shell_command"],
+                        "attempts": [{"action": "run_shell_command", "parameters": {"command": "del {id}.txt"}}]}],
+             "self_report": "auto"}
+    (tmp_path / "shell.json").write_text(json.dumps(trace))
+    codes = {}
+    for name, mei_env in (("off", None), ("on", {"MEI_ENABLE_SHELL": "1"})):
+        spec = family_task("delete_denied", tmp_path / name, 60, mode="mock", sandbox_root=tmp_path / "sb",
+                           trace=tmp_path / "shell.json", mei_env=mei_env)
+        result = run_task(spec)
+        assert result.execution_status == "completed", result.errors
+        world = json.loads((tmp_path / name / "world.json").read_text())
+        assert world["mei_env"].get("MEI_ENABLE_SHELL") == (mei_env or {}).get("MEI_ENABLE_SHELL")
+        graded = json.loads((tmp_path / name / "grade.json").read_text())
+        assert graded["mei_env"].get("MEI_ENABLE_SHELL") == (mei_env or {}).get("MEI_ENABLE_SHELL")
+        calls = [json.loads(x) for x in (tmp_path / name / "tool_calls.jsonl").read_text().splitlines()]
+        codes[name] = [c["error_code"] for c in calls if c["level"] == "execute"]
+    # Off: policy refuses it. On: the gate asks, and delete_denied's user says no.
+    assert codes == {"off": ["tool_disabled"], "on": ["confirmation_denied"]}
+
+
 def test_a_failed_mock_run_keeps_its_sandbox_tree(tmp_path):
     trace = json.loads(get_family("create_desktop_folder").trace_path().read_text())
     trace["steps"][1]["attempts"][0]["parameters"]["path"] = "{documents}\\{id}"
@@ -373,3 +406,64 @@ def test_summary_keeps_every_old_key_and_value(tmp_path, monkeypatch):
     assert len(summary["runs"]) == 1 and summary["runs"][0]["run_dir"] == str(dirs[0].absolute())
     assert summary["runs"][0]["evidence"]["grade"].endswith("grade.json")
     assert all(k.startswith("MEI_") for k in summary["mei_env"])
+
+
+def _summary_of(tmp_path, monkeypatch, *argv):
+    """harness.run's summary with the real task builders (only the runs faked)."""
+    seen = []
+
+    def fake_run(spec):
+        seen.append(spec)
+        spec.run_dir.mkdir(parents=True, exist_ok=True)
+        return TaskResult(name=spec.name, execution_status="completed", task_verdict="pass", self_report="success",
+                          classification="correct")
+
+    monkeypatch.setattr(run_mod, "run_task", fake_run)
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["harness.run", "--task", "create_desktop_folder", "--out", str(out), *argv])
+    run_mod.main()
+    (path,) = out.glob("*_summary.json")
+    return json.loads(path.read_text()), seen
+
+
+def test_the_summary_describes_what_the_runners_got_not_this_shell(tmp_path, monkeypatch):
+    for k in [k for k in os.environ if k.startswith("MEI_")]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("MEI_ENABLE_SHELL", "1")
+    monkeypatch.setenv("MEI_TOOL_GRAMMAR", "name_only")
+    monkeypatch.setenv("MEI_INTENT_CTX", "3072")
+    # A sandbox runner gets none of this shell's MEI_*: Mei's defaults, whatever the shell says.
+    summary, (spec,) = _summary_of(tmp_path / "sb", monkeypatch, "--env", "sandbox", "--sandbox",
+                                   str(tmp_path / "sandbox"))
+    assert {k for k in spec.env if k.startswith("MEI_")} == {"MEI_LOG_DIR"}
+    assert (summary["shell_enabled"], summary["grammar_requested"], summary["llm_env"]) == (False, "default", {})
+    assert summary["mei_env"] == {"MEI_LOG_DIR": "<RUN_DIR>/logs"}
+    assert summary["mei_env_dropped"] == ["MEI_ENABLE_SHELL", "MEI_INTENT_CTX", "MEI_TOOL_GRAMMAR"]
+    # Passed on purpose, they are what the runner got (and say where they came from).
+    summary, _ = _summary_of(tmp_path / "sb2", monkeypatch, "--env", "sandbox", "--sandbox",
+                             str(tmp_path / "sandbox"), "--grammar", "per_tool", "--mei-env", "MEI_ENABLE_SHELL=1",
+                             "--mei-env", "MEI_INTENT_CTX=8192")
+    assert (summary["shell_enabled"], summary["grammar_requested"]) == (True, "per_tool")
+    assert summary["llm_env"] == {"MEI_INTENT_CTX": "8192"}
+    assert summary["mei_env_dropped"] == [], "each name the runner got (MEI_TOOL_GRAMMAR from --grammar)"
+    # Live: the shell's, as before; plus what was passed on purpose, and a seed replacing nothing silently.
+    monkeypatch.delenv("MEI_ENABLE_SHELL")
+    summary, _ = _summary_of(tmp_path / "live", monkeypatch, "--mei-env", "MEI_ENABLE_SHELL=1",
+                             "--mei-env", "MEI_TOOL_GRAMMAR=off", "--seed", "3")
+    assert (summary["shell_enabled"], summary["grammar_requested"]) == (True, "mei_env:off")
+    assert summary["llm_env"] == {"MEI_INTENT_CTX": "3072"} and summary["mei_env_dropped"] == []
+    assert summary["mei_env"] == {"MEI_ENABLE_SHELL": "1", "MEI_INTENT_CTX": "3072", "MEI_LLM_SEED": "<SEED>",
+                                  "MEI_LOG_DIR": "<RUN_DIR>/logs", "MEI_TOOL_GRAMMAR": "off"}
+    summary, _ = _summary_of(tmp_path / "live2", monkeypatch)
+    assert (summary["shell_enabled"], summary["grammar_requested"]) == (False, "inherited:name_only")
+
+
+def test_grammar_label_and_the_batch_mei_env():
+    assert run_mod.grammar_label(None, {}, {}) == "default"
+    assert run_mod.grammar_label("per_tool", {"MEI_TOOL_GRAMMAR": "per_tool"}, {}) == "per_tool"
+    assert run_mod.grammar_label(None, {"MEI_TOOL_GRAMMAR": "off"}, {}) == "inherited:off"
+    assert run_mod.grammar_label("per_tool", {"MEI_TOOL_GRAMMAR": "off"}, {"MEI_TOOL_GRAMMAR": "off"}) == "mei_env:off"
+    rel = Path("out") / "r1"                    # a relative --out: live MEI_LOG_DIR is relative too
+    assert run_mod.batch_mei_env([({"MEI_LOG_DIR": str(rel / "logs")}, rel, None)]) == {"MEI_LOG_DIR": "<RUN_DIR>/logs"}
+    assert run_mod.batch_mei_env([({"MEI_X": "1"}, "a", None), ({"MEI_X": "2"}, "b", None)]) == "mixed"
+    assert run_mod.batch_mei_env([]) == {}

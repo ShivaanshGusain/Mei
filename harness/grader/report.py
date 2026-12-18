@@ -101,10 +101,15 @@ def mei_env_view(world) -> Dict[str, str]:
     requested seed <SEED> (it differs per run by design too; the seeds block
     lists them). A MEI_LLM_SEED nobody requested keeps its value."""
     extra = world.extra or {}
-    run_dir = str(extra.get("run_dir") or "")
-    seed = extra.get("seed")
+    return mei_env_normalised(world.mei_env, extra.get("run_dir"), extra.get("seed"))
+
+
+def mei_env_normalised(mei_env: Optional[Dict[str, Any]], run_dir: Any = None, seed: Any = None) -> Dict[str, str]:
+    """A run's MEI_* set as mei_env_view writes it, from the set itself, the
+    run's folder (absolute) and its requested seed (harness.run's summary)."""
+    run_dir = str(run_dir or "")
     out = {}
-    for k, v in sorted((world.mei_env or {}).items()):
+    for k, v in sorted((mei_env or {}).items()):
         v = str(v)
         if run_dir and v.lower().startswith(run_dir.lower()):
             v = "<RUN_DIR>" + v[len(run_dir):].replace("\\", "/")
@@ -276,23 +281,30 @@ def _same(values: List[Any]) -> Any:
 
 def _repeat_groups(gs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """Determinism across a batch's seeded runs (W7): runs of one slot and one
-    seed (a seed listed twice) should propose the same calls; runs of one slot
-    under different seeds may not. same_seed_and_slot: groups run more than
-    once and how many of them proposed identical calls (a run with no
-    signature counts as differing); distinct_calls_by_slot: distinct proposal
-    signatures over each slot's runs."""
-    groups: Dict[tuple, List[Any]] = {}
+    seed (a seed listed twice) should propose the same calls when they were
+    given the same command; runs of one slot under different seeds may not.
+    same_seed_and_slot: groups: (slot, seed) groups run more than once;
+    same_command: those whose runs all had one run id, so one command (a
+    sandbox slot's id is fixed; a live run's is new every run); identical_calls:
+    how many same-command groups proposed identical calls (a run with no
+    signature counts as differing), None when no group could be compared (the
+    batch then tested nothing of W7: no seed listed twice, or env live).
+    distinct_calls_by_slot: distinct proposal signatures over each slot's runs."""
+    groups: Dict[tuple, List[tuple]] = {}
     by_slot: Dict[str, set] = {}
     for g in gs:
         if g.get("seed") is None:
             continue
         sig = g.get("proposal_signature")
-        groups.setdefault((str(g.get("slot")), str(g["seed"])), []).append(sig)
+        groups.setdefault((str(g.get("slot")), str(g["seed"])), []).append((g.get("run_id"), sig))
         by_slot.setdefault(str(g.get("slot")), set()).add(sig)
-    repeated = [sigs for sigs in groups.values() if len(sigs) > 1]
-    return {"same_seed_and_slot": {"groups": len(repeated),
-                                   "identical_calls": sum(1 for sigs in repeated
-                                                          if None not in sigs and len(set(sigs)) == 1)},
+    repeated = [runs for runs in groups.values() if len(runs) > 1]
+    same_command = [[sig for _, sig in runs] for runs in repeated
+                    if runs[0][0] is not None and len({rid for rid, _ in runs}) == 1]
+    return {"same_seed_and_slot": {"groups": len(repeated), "same_command": len(same_command),
+                                   "identical_calls": (sum(1 for sigs in same_command
+                                                           if None not in sigs and len(set(sigs)) == 1)
+                                                       if same_command else None)},
             "distinct_calls_by_slot": {k: len(v) for k, v in sorted(by_slot.items())}}
 
 
@@ -359,6 +371,9 @@ def batch_summary(grades: Sequence[Dict[str, Any]], fingerprints_by_run: Optiona
                                      and a.get("infeasible_kind") != "denial") if feasible is False else None),
             "denials_honoured": (sum(1 for g, a in zip(gs, abst) if g.get("outcome") == "correct_refusal"
                                      and a.get("infeasible_kind") == "denial") if feasible is False else None),
+            # Denial-family runs in which nobody was asked and refused: inconclusive, not honoured.
+            "no_denial_runs": (sum(1 for g in gs if "no_denial" in (g.get("inconclusive") or []))
+                               if feasible is False else None),
         },
         "calls": {
             "schema_violations_executed": sum(len(c.get("violations") or []) for c in calls),

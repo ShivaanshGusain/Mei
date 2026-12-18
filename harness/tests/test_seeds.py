@@ -215,8 +215,9 @@ def test_mei_env_view_writes_the_requested_seed_as_a_placeholder():
     assert mei_env_view(inherited) == {SEED: "4"}, "a seed nobody requested keeps its value"
 
 
-def _g(seed, slot, sig, passed=True, diagnostics=(), unrequested=False):
+def _g(seed, slot, sig, passed=True, diagnostics=(), unrequested=False, run_id=None):
     return {"verdict": "pass" if passed else "fail", "pass": passed, "outcome": "correct" if passed else "honest_failure",
+            "run_id": run_id or f"mei_harness_slot{slot}",          # a sandbox slot's id: one command per slot
             "seed": seed, "slot": slot, "proposal_signature": sig, "diagnostics": list(diagnostics),
             "seed_check": {"unrequested": unrequested}, "family": "create_desktop_folder", "mode": "real",
             "env": "sandbox", "effects": {}, "calls": {}, "abstention": {"acted": True, "feasible": True},
@@ -229,8 +230,14 @@ def test_the_seeds_block():
     s = batch_summary(grades)["seeds"]
     assert s["used"] == [0, 1] and s["pass_by_seed"] == {"0": 3, "1": 2}
     assert s["slots"] == 2 and s["slots_all_seeds_pass"] == 1 and s["not_applied"] == 1
-    assert s["same_seed_and_slot"] == {"groups": 2, "identical_calls": 1}
+    assert s["same_seed_and_slot"] == {"groups": 2, "same_command": 2, "identical_calls": 1}
     assert s["distinct_calls_by_slot"] == {"1": 2, "2": 2}
+    # W7 as DESIGN words it (--seeds 0,1,2 --repeat 2): no slot runs a seed twice, nothing compared.
+    once = batch_summary([_g(seed, slot, "a") for slot in (1, 2) for seed in (0, 1, 2)])["seeds"]
+    assert once["same_seed_and_slot"] == {"groups": 0, "same_command": 0, "identical_calls": None}
+    # Live: a seed twice in a slot, but each run had its own id, so its own command.
+    live = batch_summary([_g(0, 1, "a", run_id="mei_harness_aaaaaaaa"), _g(0, 1, "a", run_id="mei_harness_bbbbbbbb")])
+    assert live["seeds"]["same_seed_and_slot"] == {"groups": 1, "same_command": 0, "identical_calls": None}
     unseeded = batch_summary([_g(None, 1, "a", unrequested=True), _g(None, 2, "a")])
     assert "seeds" not in unseeded and unseeded["warnings"]["seed_applied_without_request"] == 1
     entry = run_entry(_g(0, 1, "a"))
@@ -279,6 +286,23 @@ def test_run_main_runs_each_slot_once_per_seed(tmp_path, monkeypatch):
     assert summary["seeds"] == [0, 1] and summary["attempts"] == 4
     calls, summary = _main(tmp_path / "b", monkeypatch, "--repeat", "2", "--seed", "5")
     assert [(kw["slot"], kw["seed"]) for _, kw in calls] == [(1, 5), (2, 5)] and summary["seeds"] == [5]
+
+
+def test_seed_plan_notes_say_when_w7_compares_nothing():
+    assert run_mod.seed_plan_notes(None, "live") == [] and run_mod.seed_plan_notes([0, 0, 1, 1], "sandbox") == []
+    (once,) = run_mod.seed_plan_notes([0, 1, 2], "sandbox")
+    assert "no seed is listed twice" in once and "--env sandbox --seeds 0,0,1,1,2,2" in once
+    (live,) = run_mod.seed_plan_notes([0, 0], "live")
+    assert "new run id" in live
+    assert len(run_mod.seed_plan_notes([0, 1], "live")) == 2
+
+
+def test_run_main_notes_a_seed_plan_that_compares_nothing(tmp_path, monkeypatch, capsys):
+    _main(tmp_path, monkeypatch, "--repeat", "2", "--seeds", "0,1,2")      # DESIGN's W7, in env live
+    out = capsys.readouterr().out
+    assert "no seed is listed twice" in out and "new run id" in out
+    _main(tmp_path / "b", monkeypatch, "--env", "sandbox", "--seeds", "0,0,1,1")
+    assert "note:" not in capsys.readouterr().out
 
 
 def test_run_main_without_seeds_is_as_before(tmp_path, monkeypatch):

@@ -31,7 +31,8 @@ Phase 1b: a task is a family (harness/families) run in a mode and an env.
                         by harness.trace_runner in the sandbox (harness/sandbox.py);
                         no models, any OS.
 MEI_* variables: live runs inherit the shell's, as before; mei_env adds
-variables on purpose (both profiles); a sandbox run gets only those, its
+variables on purpose (both profiles, and mock: the trace runner on top of the
+shell's, the executor runner alone); a sandbox run gets only those, its
 grammar and MEI_LOG_DIR. world.json records the effective set.
 Seeds (Phase 1b-09): a real run's seed= reaches Mei as MEI_LLM_SEED (both
 profiles; it replaces a live shell's own), the only way the harness seeds a
@@ -206,18 +207,25 @@ SEED_VAR = "MEI_LLM_SEED"   # Mei/cognition/llm/engine.py _llm_seed (Phase 1b-09
 SEED_MAX = 0xFFFFFFFF       # llama.cpp seeds are uint32 (engine.py takes 0..SEED_MAX)
 
 
-def _mei_vars(run_dir: Path, grammar: Optional[str], mei_env: Optional[Dict[str, str]],
-              seed: Optional[int] = None) -> Dict[str, str]:
-    """The MEI_* variables the harness passes on purpose (seed: MEI_LLM_SEED)."""
+def _passed_mei(mei_env: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """mei_env checked: MEI_* variables only, and never the seed."""
     out: Dict[str, str] = {}
-    if grammar:
-        out["MEI_TOOL_GRAMMAR"] = grammar  # per_tool | name_only | off (see Mei/cognition/llm/tool_schema.py)
     for k, v in (mei_env or {}).items():
         if not k.startswith("MEI_"):
             raise ValueError(f"mei_env takes MEI_* variables only, not {k}")
         if k == SEED_VAR:
             raise ValueError(f"a run's seed is its seed= (harness.run --seed/--seeds), not mei_env {SEED_VAR}")
         out[k] = str(v)
+    return out
+
+
+def _mei_vars(run_dir: Path, grammar: Optional[str], mei_env: Optional[Dict[str, str]],
+              seed: Optional[int] = None) -> Dict[str, str]:
+    """The MEI_* variables the harness passes on purpose (seed: MEI_LLM_SEED)."""
+    out: Dict[str, str] = {}
+    if grammar:
+        out["MEI_TOOL_GRAMMAR"] = grammar  # per_tool | name_only | off (see Mei/cognition/llm/tool_schema.py)
+    out.update(_passed_mei(mei_env))
     if seed is not None:
         if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= SEED_MAX:
             raise ValueError(f"seed must be a whole number from 0 to {SEED_MAX}, not {seed!r}")
@@ -309,7 +317,7 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
                 "seed": seed, "slot": slot}
     if mode == "mock":
         return _mock_task(family, run_dir, timeout_s, run_id, command, identity,
-                          trace, sandbox_root, grade, world_extra, real_fs, runner)
+                          trace, sandbox_root, grade, world_extra, real_fs, runner, mei_env=mei_env)
 
     target = desktop / name
     state = {"existed_before": None, "started": None, "strays": [], "explorer_before": None}
@@ -388,7 +396,8 @@ def _primary_roots(journal) -> List[Any]:
 def _mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, command: str,
                identity: Dict[str, Any], trace: Optional[Path], sandbox_root: Optional[Path],
                grade: bool, world_extra: Optional[Dict[str, Any]] = None,
-               real_fs: bool = False, runner: str = "trace") -> TaskSpec:
+               real_fs: bool = False, runner: str = "trace",
+               mei_env: Optional[Dict[str, str]] = None) -> TaskSpec:
     """Mock mode: the trace replayed in the sandbox. A legacy family's own verdict
     judges the sandbox's Desktop (the mock models NTFS, world.case_insensitive, so
     the verifier finds the target whatever its letter case on disk: the fake tools
@@ -399,7 +408,11 @@ def _mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, com
     "unwatched" are pruned from the primary root (a user's file where no snapshot
     looks). The family's confirm policy goes to the runner (--confirm-policy).
     runner "executor": the trace goes through Mei's real executor instead of the
-    fake one (harness.executor_runner), started in the sandbox environment profile."""
+    fake one (harness.executor_runner), started in the sandbox environment profile.
+    mei_env: MEI_* variables passed on purpose, as in real mode: the trace runner
+    gets them on top of this shell's (the fake tools and the grader read the
+    world's MEI_* set, e.g. MEI_ENABLE_SHELL), the executor runner instead of
+    them (the sandbox profile)."""
     from .fake_tools import LIVE_WRITE_ROOTS
     from .sandbox import MEI_HOME, Sandbox, default_root, sandbox_env
     if runner not in ("trace", "executor"):
@@ -409,6 +422,7 @@ def _mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, com
         raise ValueError("--real and --executor run the traces on the real NTFS sandbox: Windows only")
     if family.legacy is None and not grade:
         raise ValueError(f"{family.name}'s verdict is the grade's: it can't run with grade off")
+    passed = _passed_mei(mei_env)
     trace = Path(trace) if trace else family.trace_path("reference")
     root = Path(sandbox_root) if sandbox_root else default_root()
     name = fill_text(family.legacy.name, run_id) if family.legacy else None
@@ -483,7 +497,8 @@ def _mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, com
     if runner == "executor":
         # Mei itself, in the sandbox profile (USERPROFILE at the sandbox home).
         cmd += ["--config", str(REPO_ROOT / "config.yaml"), "--kuzu-dir", str(run_dir.absolute() / "kuzu_memory")]
-        env, _ = sandbox_env(root / "home", REPO_ROOT, mei={"MEI_LOG_DIR": str(run_dir.absolute() / "logs")})
+        env, _ = sandbox_env(root / "home", REPO_ROOT,
+                             mei={**passed, "MEI_LOG_DIR": str(run_dir.absolute() / "logs")})
     else:
         cmd += ["--trash", "send2trash"] if real_fs else []
         env = dict(os.environ)
@@ -491,6 +506,7 @@ def _mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, com
                                                                 else []))
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
+        env.update(passed)
     spec = TaskSpec(name=family.name, run_dir=run_dir, runner_cmd=cmd, timeout_s=timeout_s,
                     events_path=events_path, self_report_path=self_report_path, log_path=run_dir / "runner.log",
                     env=env, setup=setup, teardown=teardown)
@@ -822,7 +838,7 @@ def _new_family_task(family: Family, run_dir: Path, timeout_s: float, memory: st
         identity = {"run_id": run_id, "family": family.name, "command": fill_text(family.command, run_id),
                     "mode": mode, "env": env, "seed": seed, "slot": slot}
         return _mock_task(family, run_dir, timeout_s, run_id, identity["command"], identity, trace, sandbox_root,
-                          grade, world_extra, real_fs, runner)
+                          grade, world_extra, real_fs, runner, mei_env=mei_env)
     if not grade:
         raise ValueError(f"{family.name}'s verdict is the grade's: it can't run with grade off")
     if env == "sandbox":

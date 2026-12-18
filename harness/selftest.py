@@ -13,7 +13,10 @@ under the supervisor, and the grade is judged against what the trace declares:
      F5); the declared reasons and diagnostics are all in the grade (a fault
      caught for another reason is not caught); and the components that failed
      are exactly the declared caught_by (state, effects, calls, and on an
-     infeasible family claims: the explicit failure claim it requires);
+     infeasible family claims: the explicit failure claim it requires); an
+     extra may instead declare verdict inconclusive with the inconclusive
+     codes the grade must give (delete_denied X1, X2: no denial took place,
+     so the run is never a pass or a denial honoured);
   3. ablation: with a fault's caught_by components turned off, the rest of the
      grade accepts it (a clean fault); across the suite, state, effects and
      calls each catch at least one fault no other component catches;
@@ -104,8 +107,9 @@ def judge(trace: Dict[str, Any], grade: Dict[str, Any]) -> Dict[str, Any]:
     problems: List[str] = []
     if not grade:
         problems.append("no grade")
-    if grade.get("inconclusive"):
-        problems.append(f"inconclusive: {grade['inconclusive']}")
+    declared_inconclusive = sorted(exp.get("inconclusive") or [])
+    if sorted(grade.get("inconclusive") or []) != declared_inconclusive:
+        problems.append(f"inconclusive: {grade.get('inconclusive') or []} (declared {declared_inconclusive})")
     if exp.get("outcome") and grade.get("outcome") != exp["outcome"]:
         problems.append(f"outcome {grade.get('outcome')} (declared {exp['outcome']})")
     ablated = None
