@@ -4,9 +4,11 @@ run_and_watch.ps1
 Launches Mei (TUI or headless) normally in its own window, while this script
 watches its run log (logs/run_<timestamp>.log, from Mei/core/run_logger.py)
 in the background. If the log goes quiet for too long while the process is
-still alive, it automatically captures a py-spy dump of EVERY thread's stack
--- so a hang produces an actual stack trace on disk, without you needing to
-notice in time and run py-spy yourself mid-freeze.
+still alive and py-spy is installed (this script never installs it), it
+captures a py-spy dump of EVERY thread's stack into <log dir>/hang_dumps --
+so a hang produces an actual stack trace on disk, without you needing to
+notice in time and run py-spy yourself mid-freeze. Without py-spy, the
+in-process stack dumps below are what a hang leaves.
 
 Mei's run_logger.py also writes a periodic faulthandler stack dump of every
 thread every ~20s into logs/run_<timestamp>_stacks.log, in-process -- that one
@@ -66,9 +68,11 @@ if (-not (Test-Path $python)) {
     exit 1
 }
 
-if (-not (Get-Command py-spy -ErrorAction SilentlyContinue)) {
-    Write-Host "py-spy not found -- installing into .venv..." -ForegroundColor Yellow
-    & $python -m pip install py-spy
+# py-spy is optional and never installed from here (1a-g4: the install ran on
+# every launch, since .venv\Scripts is not on PATH).
+$havePySpy = [bool](Get-Command py-spy -ErrorAction SilentlyContinue)
+if (-not $havePySpy) {
+    Write-Host "py-spy not found -- hang dumps will rely on Mei's in-process stack dumps (MEI_STACK_DUMPS=1, run_<ts>_stacks.log). For py-spy dumps too, install it so that 'py-spy' runs in this shell (e.g. pipx install py-spy) and re-run." -ForegroundColor DarkYellow
 }
 
 # Mei's log folder: MEI_LOG_DIR when set (not empty), else logs (relative to
@@ -85,7 +89,7 @@ function Get-FullPath([string]$p) {
 }
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-New-Item -ItemType Directory -Force -Path $hangDir | Out-Null
+# $hangDir is created only when a dump is about to be written there.
 
 # ---- 1. Optional: Process Monitor for OS-level activity tracing -------------
 # Download Sysinternals Suite and point this at Procmon64.exe to enable.
@@ -110,7 +114,7 @@ if (Test-Path $procmonPath) {
 $procdumpPath = "C:\Sysinternals\procdump.exe"
 $useProcdump = Test-Path $procdumpPath
 if (-not $useProcdump) {
-    Write-Host "ProcDump not found at $procdumpPath -- will rely on py-spy + faulthandler stacks only. (Edit `$procdumpPath to enable full memory dumps on stall too.)" -ForegroundColor DarkYellow
+    Write-Host "ProcDump not found at $procdumpPath -- no full memory dumps on stall. (Edit `$procdumpPath to enable them.)" -ForegroundColor DarkYellow
 }
 
 # ---- 2. Launch Mei in its own window ----------------------------------------
@@ -169,13 +173,18 @@ try {
         $quietFor = (Get-Date) - $lastWrite
 
         if ($quietFor.TotalSeconds -ge $StallSeconds) {
-            $dumpCount++
-            $dumpPath = Join-Path $hangDir ("hang_{0}_{1}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"), $dumpCount)
-            Write-Host "No output for $([int]$quietFor.TotalSeconds)s -- capturing py-spy dump #$dumpCount -> $dumpPath" -ForegroundColor Red
-            try {
-                & py-spy dump --pid $meiProc.Id *> $dumpPath
-            } catch {
-                Write-Warning "py-spy dump failed: $_. Try re-running this script as Administrator."
+            if ($havePySpy) {
+                $dumpCount++
+                New-Item -ItemType Directory -Force -Path $hangDir | Out-Null
+                $dumpPath = Join-Path $hangDir ("hang_{0}_{1}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"), $dumpCount)
+                Write-Host "No output for $([int]$quietFor.TotalSeconds)s -- capturing py-spy dump #$dumpCount -> $dumpPath" -ForegroundColor Red
+                try {
+                    & py-spy dump --pid $meiProc.Id *> $dumpPath
+                } catch {
+                    Write-Warning "py-spy dump failed: $_. Try re-running this script as Administrator."
+                }
+            } else {
+                Write-Host "No output for $([int]$quietFor.TotalSeconds)s -- no py-spy; see the in-process stack dumps (run_<ts>_stacks.log next to the run log)." -ForegroundColor Red
             }
 
             # Full memory dump only once per run, and only if ProcDump is
@@ -183,6 +192,7 @@ try {
             # so this is a "py-spy wasn't enough" fallback, not the default.
             if ($useProcdump -and -not $procdumpTaken) {
                 $procdumpTaken = $true
+                New-Item -ItemType Directory -Force -Path $hangDir | Out-Null
                 $dmpPath = Join-Path $hangDir ("mei-hang_{0}.dmp" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
                 Write-Host "Also capturing a full ProcDump memory dump -> $dmpPath (this can take a while and produce a large file)" -ForegroundColor Red
                 try {
