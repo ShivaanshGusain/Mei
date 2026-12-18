@@ -7,6 +7,7 @@ genuinely cannot be cancelled once it's inside a blocking native call.
 
 Invoked as: python -m harness.fake_runner --mode <mode> --events-out <path>
             --self-report-out <path> [--marker-path <path>] [--spawn-child]
+            [--late-delay <seconds>]
 
 Modes:
   success  -- completes normally, optionally writes a marker file (simulating
@@ -16,6 +17,10 @@ Modes:
               hard-kill it (mirrors a blocked llama.cpp call).
   lie      -- completes normally and reports success WITHOUT producing the
               marker file -- a false success the verifier must catch.
+  late-writer -- starts a child that writes the marker --late-delay seconds
+              later, reports success and exits at once: a descendant that
+              outlives the runner (a browser, a helper). The supervisor must
+              kill it before VERIFY, so the marker never appears.
 """
 from __future__ import annotations
 
@@ -35,11 +40,12 @@ def _write_json(path: str, data: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", required=True, choices=["success", "crash", "hang", "lie"])
+    parser.add_argument("--mode", required=True, choices=["success", "crash", "hang", "lie", "late-writer"])
     parser.add_argument("--events-out", required=True)
     parser.add_argument("--self-report-out", required=True)
     parser.add_argument("--marker-path", default=None)
     parser.add_argument("--spawn-child", action="store_true")
+    parser.add_argument("--late-delay", type=float, default=1.0)
     args = parser.parse_args()
 
     def emit(event_type: str, **payload) -> None:
@@ -71,6 +77,15 @@ def main() -> None:
         if args.marker_path:
             with open(args.marker_path, "w") as f:
                 f.write("done")
+        _write_json(args.self_report_out, {"self_report": "success"})
+        emit("finished", self_report="success")
+        return
+
+    if args.mode == "late-writer":
+        code = (f"import time; time.sleep({args.late_delay!r}); "
+                f"open({args.marker_path!r}, 'w').write('late')")
+        child = subprocess.Popen([sys.executable, "-c", code])
+        emit("child_spawned", child_pid=child.pid)
         _write_json(args.self_report_out, {"self_report": "success"})
         emit("finished", self_report="success")
         return

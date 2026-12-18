@@ -37,6 +37,7 @@ class ContainedProcess:
         self._popen_kwargs = popen_kwargs
         self._proc: Optional[subprocess.Popen] = None
         self._job = None  # Windows job handle, if applicable
+        self._pgid: Optional[int] = None  # POSIX process group, fixed at start
 
     def start(self) -> None:
         if IS_WINDOWS:
@@ -50,6 +51,10 @@ class ContainedProcess:
             preexec_fn=os.setsid,
             **self._popen_kwargs,
         )
+        # setsid makes the child a group leader: the group id is its pid. Kept,
+        # because once the runner has exited and been reaped os.getpgid(pid)
+        # fails, and a descendant still in the group would survive the kill.
+        self._pgid = self._proc.pid
 
     def _start_windows(self) -> None:
         import ctypes
@@ -132,9 +137,9 @@ class ContainedProcess:
         if self._proc is None:
             return
         try:
-            pgid = os.getpgid(self._proc.pid)
+            pgid = self._pgid if self._pgid is not None else os.getpgid(self._proc.pid)
             os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         try:
             self._proc.wait(timeout=5)

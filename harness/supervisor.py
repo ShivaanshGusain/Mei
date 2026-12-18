@@ -1,6 +1,6 @@
 """Minimal supervisor state machine.
 
-PREPARE -> LAUNCH -> RUNNING -> {COMPLETED, CRASHED, TIMEOUT} -> SETTLE
+PREPARE -> LAUNCH -> RUNNING -> {COMPLETED, CRASHED, TIMEOUT} -> KILL -> SETTLE
 -> VERIFY -> CAPTURE_ARTIFACTS -> CLEANUP -> RECORD
 
 Originally scoped to proving five harness-correctness properties against a
@@ -16,18 +16,30 @@ Key invariants enforced here:
     CLEANUP runs, and a cleanup failure is recorded rather than swallowed or
     allowed to delete already-captured evidence.
   - Anything the runner spawned is owned by the run: the runner's whole
-    process tree is killed at CLEANUP even after a normal exit, so leftovers
-    can't leak into the next task.
+    process tree is killed as soon as the runner ends, before VERIFY, so a
+    descendant (a browser, a helper) can't change the world after the check
+    looked at it, nor leak into the next task. A task that must be checked
+    while its app still runs (future GUI families) sets verify_live; its kill
+    then comes at CLEANUP, as before 1b.
+  - SETTLE polls the task's settle roots until two reads 200 ms apart agree
+    (at most settle_max_s) instead of a fixed pause; settle_ms, and whether
+    they were still changing, are recorded.
+  - Evidence paths are absolute, so a summary points at them from anywhere.
 """
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .process_group import ContainedProcess
+
+SETTLE_POLL_S = 0.2
+SETTLE_MAX_S = 3.0
+SETTLE_PAUSE_S = 0.05   # no settle roots: the fixed pause the supervisor always had
 
 
 @dataclass
@@ -51,6 +63,12 @@ class TaskSpec:
     # created in the wrong directory). Runs before CLEANUP; never affects the
     # verdict. A teardown may return a dict, merged into the cleanup record.
     side_effects: Optional[Callable[["TaskSpec"], dict]] = None
+    # Phase 1b lifecycle. verify_live: check while the runner's tree still runs
+    # (kill at CLEANUP); default: kill first. settle_roots: folders whose
+    # metadata must stop changing before VERIFY (the primary roots).
+    verify_live: bool = False
+    settle_roots: List[Path] = field(default_factory=list)
+    settle_max_s: float = SETTLE_MAX_S
 
 
 # Kept so the original property tests read unchanged.
@@ -71,6 +89,7 @@ class TaskResult:
     duration_s: float = 0.0
     call_scores: dict = field(default_factory=dict)
     side_effects: dict = field(default_factory=dict)
+    settle: dict = field(default_factory=dict)
 
 
 def _read_self_report(path: Path) -> str:
@@ -100,6 +119,20 @@ def _record(spec: TaskSpec, result: TaskResult) -> TaskResult:
     except OSError:
         pass
     return result
+
+
+def settle_roots(spec: TaskSpec, sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
+    """Wait until the settle roots' metadata is the same on two reads
+    SETTLE_POLL_S apart, for at most spec.settle_max_s; without roots, the
+    short fixed pause. {"settle_ms", "stable", "polls"} (empty without roots)."""
+    if not spec.settle_roots:
+        sleep(SETTLE_PAUSE_S)
+        return {}
+    from .grader.journal import RootSpec, settle
+    roots = [RootSpec(str(p), policy="meta", role="primary") for p in spec.settle_roots]
+    return settle(roots, case_insensitive=os.name == "nt", poll_s=SETTLE_POLL_S, max_s=spec.settle_max_s,
+                  clock=clock, sleep=sleep)
 
 
 def run_task(spec: TaskSpec) -> TaskResult:
@@ -160,10 +193,14 @@ def run_task(spec: TaskSpec) -> TaskResult:
     if log_file is not None:
         log_file.close()
 
+    # --- KILL ---
+    # Before VERIFY: nothing the runner started may change the world after the
+    # check looked at it (a descendant that outlived the runner).
+    if not spec.verify_live:
+        proc.kill_tree()
+
     # --- SETTLE ---
-    # Real harness: bounded, condition-based polling (file stability, dialog
-    # closed, etc). A fixed short pause is sufficient for file-system tasks.
-    time.sleep(0.05)
+    settle = settle_roots(spec)
 
     # --- VERIFY ---
     # Always runs, regardless of execution_status: a killed/crashed run may
@@ -195,7 +232,7 @@ def run_task(spec: TaskSpec) -> TaskResult:
     # (or a teardown that deletes working files) can never erase evidence
     # that was already captured.
     candidates = [spec.events_path, spec.self_report_path, spec.log_path]
-    evidence = [str(p) for p in candidates if p is not None and p.exists()]
+    evidence = [os.path.abspath(p) for p in candidates if p is not None and p.exists()]
 
     # --- CLEANUP ---
     proc.kill_tree()  # idempotent; reaps anything the runner left behind
@@ -223,4 +260,5 @@ def run_task(spec: TaskSpec) -> TaskResult:
         duration_s=round(duration_s, 2),
         call_scores=call_scores,
         side_effects=side_effects,
+        settle=settle,
     ))
