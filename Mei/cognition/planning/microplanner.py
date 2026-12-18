@@ -8,6 +8,7 @@ from ...core.cancellation import get_cancellation_token
 from ..llm.engine import get_llm_engine
 from ..llm.tool_schema import NO_TOOL_ACTION, tool_call_system_prompt
 from ..fs_request import create_type_mismatch
+from ..verify_step import confirmed_by_previous_step
 from ...security.tool_policy import shell_step_refusal
 from .prompt_builder import build_step_prompt
 from .evaluator import check_step, step_evidence, attempt_is_verified, observation_verdict
@@ -54,6 +55,7 @@ class MicroPlanner:
 
     def execute_sequence(self, sequence: IntentSequence, context: ExecutionContext) -> bool:
         step_results = []
+        previous_step_id = None  # the step whose record is step_results[-1]
         state = get_state_machine()
         state.set_state(AgentState.EXECUTING)
 
@@ -82,6 +84,37 @@ class MicroPlanner:
                 tool_call = None
                 context.set_variable("last_step_error", refusal)
                 print(f"[MicroPlanner] Step refused before planning: {refusal}")
+
+            # 1a-g1 (N1): a step that only verifies what the previous step's
+            # evidence already confirmed ("Verify deletion of x.txt" right after
+            # the delete) is done without a tool call. No tool confirms an
+            # absence: the planner answered it with delete_path again, which
+            # failed (the file is gone), so every approved delete ended
+            # PLAN_FAILED. Interim until Phase 4's goal ledger.
+            confirmed = None if refusal else confirmed_by_previous_step(
+                current_step, step_results[-1] if step_results else None)
+            if confirmed:
+                evidence = dict(step_results[-1]["evidence"])
+                print(f"[MicroPlanner] Step {current_step.step_id} verifies what step {previous_step_id} "
+                      f"already confirmed ({evidence.get('reason') or confirmed['state']}); no tool call")
+                current_step.status = StepExecutionStatus.COMPLETED
+                step_results.append({
+                    "action": None,
+                    "parameters": dict(current_step.parameters),
+                    "success": True,
+                    "duration_ms": 0,
+                    "data": {},
+                    "method_used": "none",
+                    "step_description": current_step.description,
+                    "step_domain": current_step.domain,
+                    "step_expected_output": current_step.expected_output,
+                    "foreground_window": "",
+                    "evidence": evidence,
+                    # Ran no tool: memory stores no action for it (_commit_to_graph).
+                    "confirmed_by_previous_step": confirmed,
+                })
+                previous_step_id = current_step.step_id
+                continue
 
             while not refusal and current_step.retry_count <= current_step.max_retries:
                 prompt, tool_names = build_step_prompt(current_step, context)
@@ -253,6 +286,7 @@ class MicroPlanner:
                          method_used=getattr(result, "method_used", "unknown"),
                          duration_ms=duration_ms,
                          data=sanitized_data)
+                    previous_step_id = current_step.step_id
                     break
                 
                 else:
@@ -403,6 +437,9 @@ class MicroPlanner:
             from ...memory.graph.stability import score_episode
             session_id = context.get_variable("session_id", "unknown")
 
+            # 1a-g1: a step completed by the previous step's evidence ran no
+            # tool, so it is no action to replay: store only the steps that ran.
+            step_results = [sr for sr in step_results if not sr.get("confirmed_by_previous_step")]
             stability = score_episode(step_results)
             print(f"[Memory] Episode stability: {stability:.3f}")
 
