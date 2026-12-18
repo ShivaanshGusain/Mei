@@ -100,6 +100,11 @@ def test_checks_of_presence(text):
     "Verify x.txt was deleted, then open the folder",
     "Verify the window is open",
     "Verify the result",
+    # how it is gone: delete_path sends to the Recycle Bin (1a-g review)
+    "Verify x.txt is permanently deleted",
+    "Ensure x.txt is deleted from the Recycle Bin",
+    "Make sure x.txt is gone forever",
+    "Verify x.txt was removed from the trash",
     "",
     None,
     42,
@@ -181,6 +186,35 @@ def test_the_state_must_be_the_one_the_previous_tool_confirms(tmp_path):
     assert vs.confirmed_by_previous_step(verify_step_for(made), created) is None
     gone = tmp_path / "gone.txt"
     assert vs.confirmed_by_previous_step(verify_step_for(gone, "Verify gone.txt exists"), delete_record(gone)) is None
+
+
+@pytest.mark.parametrize("description, expected_output", [
+    ("Verify the folder reports was created", None),
+    ("Verify the folder reports exists", None),
+    ("Check that the reports directory is present", None),
+    ("Verify reports was created", "The folder reports exists on the Desktop"),
+])
+def test_a_check_of_the_other_type_than_the_disk_shows_is_not_confirmed(tmp_path, description, expected_output):
+    # 1a-g review: Phi's "Create reports" named no type, so create_file made a
+    # FILE named reports and was verified; the next step checks for a folder.
+    made = tmp_path / "reports"; made.write_text("", encoding="utf-8")
+    created = {"action": "create_file", "data": {"path": str(made)},
+               "evidence": {"level": "verified", "reason": f"'{made}' is a file"}}
+    step = verify_step_for(made, description); step.expected_output = expected_output
+    assert vs.confirmed_by_previous_step(step, created) is None
+    step = verify_step_for(made, description.replace("folder", "file").replace("directory", "file"))
+    step.expected_output = expected_output and expected_output.replace("folder", "file")
+    assert vs.confirmed_by_previous_step(step, created) == {"state": "exists", "path": str(made)}
+
+
+def test_a_check_for_a_file_after_a_folder_was_made_is_not_confirmed(tmp_path):
+    made = tmp_path / "reports"; made.mkdir()
+    created = {"action": "create_folder", "data": {"path": str(made)},
+               "evidence": {"level": "verified", "reason": f"'{made}' is a folder"}}
+    assert vs.confirmed_by_previous_step(verify_step_for(made, "Verify the file reports was created"),
+                                         created) is None
+    assert vs.confirmed_by_previous_step(verify_step_for(made, "Verify the folder reports was created"),
+                                         created) == {"state": "exists", "path": str(made)}
 
 
 def test_a_move_confirms_its_destination(tmp_path):

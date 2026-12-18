@@ -870,6 +870,12 @@ class MeiTUI(App):
         from textual.widgets import Button, Label
 
         class WipeConfirm(ModalScreen):
+            # Cancel gets the focus and Esc cancels, so an extra Enter right
+            # after /wipe (a double tap, key repeat) never wipes. Without
+            # AUTO_FOCUS, Textual focused the first button, "Yes, wipe", and
+            # since 1a-g3 the wipe really deletes the memory (1a-g review).
+            AUTO_FOCUS = "#no"
+            BINDINGS = [Binding("escape", "cancel_wipe", "Cancel", show=True)]
             CSS = """
             WipeConfirm { align: center middle; }
             #dialog {
@@ -891,8 +897,15 @@ class MeiTUI(App):
                     yield Button("Yes, wipe", variant="error",   id="yes")
                     yield Button("Cancel",    variant="primary",  id="no")
 
+            # Screen.dismiss pops the TOP screen: a press queued before this
+            # one closed must not pop the main screen.
             def on_button_pressed(self, event: Button.Pressed) -> None:
-                self.dismiss(event.button.id == "yes")
+                if self.is_active:
+                    self.dismiss(event.button.id == "yes")
+
+            def action_cancel_wipe(self) -> None:
+                if self.is_active:
+                    self.dismiss(False)
 
         def _after(confirmed: bool) -> None:
             if confirmed:

@@ -14,6 +14,8 @@ import os
 import re
 from typing import Any, Dict, Optional
 
+from .fs_request import FILE, FOLDER, fs_type_in_text
+
 GONE, EXISTS = "gone", "exists"
 
 # What a tool's verified step confirms: delete -> its path is gone; create,
@@ -32,10 +34,13 @@ _VERB = re.compile(r"\s*(?:verify|confirm|check|ensure|make\s+sure)\b(?:\s+(?:th
 _QUOTED = re.compile(r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\"")
 _PATHLIKE = re.compile(r"\S*[\\/]\S*")
 # A check that asks for more than the path's state ("... exists and contains
-# hello", "... with the text ...") is not answered by the previous step.
+# hello", "... with the text ...") is not answered by the previous step. Nor
+# is one about HOW it is gone ("permanently deleted", "deleted from the Recycle
+# Bin"): delete_path sends to the Recycle Bin, so its "gone" does not say that.
 _MORE = re.compile(r"[;&,]|\b(?:and|then|also|plus|but|or|with|contains?|containing|contents?|text|"
                    r"size|empty|lines?|match(?:es)?|reads?|says?|open(?:s|ed)?|run(?:s|ning)?|"
-                   r"launch\w*|window|permissions?)\b", re.I)
+                   r"launch\w*|window|permissions?|permanent(?:ly)?|forever|recycl\w*|trash\w*|"
+                   r"bin|wastebasket)\b", re.I)
 _ABSENT = re.compile(r"\b(?:deleted|deletion|removed|removal|gone)\b", re.I)
 _PRESENT = re.compile(r"\b(?:exists?|existence|created|creation|present|presence)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|no\s+longer|never)\b|n't\b", re.I)
@@ -99,7 +104,8 @@ def confirmed_by_previous_step(step: Any, previous: Any) -> Optional[Dict[str, s
     check (verified_state); its parameters name one path and nothing else
     ({'path': p} or {'destination': p}); the previous step's evidence is
     "verified" and its tool's state is that state at the same path
-    (normcase(abspath)); and the disk still shows it."""
+    (normcase(abspath)); and the disk still shows it, as the file or folder
+    the step's text names, if it names one (fs_request.fs_type_in_text)."""
     state = verified_state(getattr(step, "description", None))
     params = getattr(step, "parameters", None)
     if not state or not isinstance(params, dict):
@@ -115,4 +121,12 @@ def confirmed_by_previous_step(step: Any, previous: Any) -> Optional[Dict[str, s
         return None
     if os.path.exists(confirmed["path"]) != (state == EXISTS):
         return None
+    if state == EXISTS:
+        # "Verify the folder reports was created" after a create_file that
+        # made a FILE named reports: the previous step confirmed a file.
+        actual = FOLDER if os.path.isdir(confirmed["path"]) else FILE
+        for text in (getattr(step, "description", None), getattr(step, "expected_output", None)):
+            named = fs_type_in_text(text)
+            if named and named != actual:
+                return None
     return {"state": state, "path": confirmed["path"]}

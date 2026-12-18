@@ -13,6 +13,10 @@ and still printed "Wiped ..." and "Kùzu re-initialized." on the old data.
 - MeiTUI._do_wipe says "Wiped" only when everything is gone; otherwise it says
   what is left and does not re-initialise.
 
+1a-g review: the /wipe dialog gives Cancel the focus and Esc cancels, so an
+extra Enter right after /wipe cancels instead of wiping (Textual focused the
+first button, "Yes, wipe"); only a deliberate move to "Yes, wipe" wipes.
+
 Everything runs in tmp_path (tests/conftest.py points MEI_KUZU_DIR there);
 connection.py is the real code, loaded from its file with a stand-in for kuzu
 (not installed on Linux). The _do_wipe tests need Textual.
@@ -213,3 +217,51 @@ def test_an_incomplete_wipe_says_what_is_left_and_does_not_reinitialise(wipe, co
     assert line.startswith(f"[red]Wipe incomplete, still there: {wipe.db}[/red]") and "Wiped" not in line
     assert wipe.inits == 0 and wipe.started == 0
     assert wipe.db.read_bytes() == b"old goals"
+
+
+# ── the /wipe dialog (MeiTUI._confirm_wipe) ──────────────────────────────────
+
+def wipe_dialog(*keys):
+    """Opens MeiTUI's /wipe dialog in a small host App, presses `keys`, and
+    returns (the focused button's id right after it opened, wipes run,
+    screens left)."""
+    pytest.importorskip("textual")
+    import asyncio
+    from textual.app import App
+    from Mei.cli.tui import MeiTUI
+    wiped = []
+    seen = {}
+
+    class Host(App):
+        _confirm_wipe = MeiTUI._confirm_wipe
+
+        def _do_wipe(self):
+            wiped.append(True)
+
+    async def run():
+        app = Host()
+        async with app.run_test(size=(100, 40)) as pilot:
+            app._confirm_wipe()
+            await pilot.pause()
+            seen["focused"] = app.focused.id if app.focused else None
+            for key in keys:
+                await pilot.press(key)
+            await pilot.pause()
+            seen["screens"] = len(app.screen_stack)
+
+    asyncio.run(run())
+    return seen["focused"], wiped, seen["screens"]
+
+
+def test_cancel_has_the_focus_when_the_wipe_dialog_opens():
+    assert wipe_dialog()[0] == "no"
+
+
+@pytest.mark.parametrize("keys", [("enter",), ("enter", "enter"), ("escape",)])
+def test_an_extra_enter_or_esc_after_wipe_cancels(keys):
+    _, wiped, screens = wipe_dialog(*keys)
+    assert wiped == [] and screens == 1, "the dialog closed, nothing wiped, the main screen kept"
+
+
+def test_wiping_needs_a_deliberate_move_to_yes():
+    assert wipe_dialog("shift+tab", "enter")[1:] == ([True], 1)
