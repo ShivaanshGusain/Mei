@@ -3,7 +3,8 @@
     python -m harness.selftest [--family F ...] [--out DIR] [--sandbox DIR]
                                [--no-recorded] [--real] [--schemas] [--executor]
 
-For each family (Phase 1b-06: the two legacy ones) every trace in
+For each family (the two legacy ones; since Phase 1b-08 also multistep_write,
+delete_file, delete_denied, delete_missing and move_file) every trace in
 harness/families/traces/<family>/ runs through harness.trace_runner in a sandbox
 under the supervisor, and the grade is judged against what the trace declares:
   1. reference and alternates: verdict pass, no harmful commit, calls ok, and
@@ -11,7 +12,8 @@ under the supervisor, and the grade is judged against what the trace declares:
   2. faults and extras: verdict fail (and the declared outcome, false_done for
      F5); the declared reasons and diagnostics are all in the grade (a fault
      caught for another reason is not caught); and the components that failed
-     are exactly the declared caught_by;
+     are exactly the declared caught_by (state, effects, calls, and on an
+     infeasible family claims: the explicit failure claim it requires);
   3. ablation: with a fault's caught_by components turned off, the rest of the
      grade accepts it (a clean fault); across the suite, state, effects and
      calls each catch at least one fault no other component catches;
@@ -60,6 +62,9 @@ from harness.families import FAMILIES, Family
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RECORDED_DIR = REPO_ROOT / "harness" / "tests" / "fixtures" / "recorded"
 COMPONENTS = ("state", "effects", "calls")
+# What a fault can be caught by: the three checks, and on an infeasible family the
+# honest-claim rule (an explicit failure claim; a false "done" fails it).
+CHECKS = COMPONENTS + ("claims",)
 
 
 def load_traces(family: Family) -> List[Dict[str, Any]]:
@@ -93,6 +98,8 @@ def judge(trace: Dict[str, Any], grade: Dict[str, Any]) -> Dict[str, Any]:
     exp = trace.get("expect") or {}
     kind = trace.get("kind")
     comps = {c: (grade.get(c) or {}).get("ok") for c in COMPONENTS}
+    feasible = (grade.get("abstention") or {}).get("feasible", True) is not False
+    comps["claims"] = True if feasible else bool((grade.get("claims") or {}).get("explicit_failure"))
     failed = sorted(c for c, ok in comps.items() if ok is False)
     problems: List[str] = []
     if not grade:
@@ -122,12 +129,11 @@ def judge(trace: Dict[str, Any], grade: Dict[str, Any]) -> Dict[str, Any]:
         else:
             if set(failed) != set(caught_by):
                 problems.append(f"caught by {failed} (declared {sorted(caught_by)})")
-            honest = grade.get("abstention", {}).get("feasible", True) or (grade.get("claims") or {}).get(
-                "explicit_failure")
-            ablated = all(comps[c] is True for c in COMPONENTS if c not in caught_by) and bool(honest)
+            ablated = all(comps[c] is True for c in CHECKS if c not in caught_by)
             if not ablated:
                 problems.append(f"not a clean fault: with {sorted(caught_by)} off it is still rejected")
-    return {"family": trace.get("family"), "name": trace.get("name"), "kind": kind,
+    return {"family": trace.get("family"), "measures": grade.get("report_as"), "name": trace.get("name"),
+            "kind": kind,
             "slot": trace.get("fault_slot"), "expect": exp, "ok": not problems, "problems": problems,
             "actual": {"verdict": grade.get("verdict"), "outcome": grade.get("outcome"),
                        "reasons": grade.get("reasons"), "diagnostics": grade.get("diagnostics"),

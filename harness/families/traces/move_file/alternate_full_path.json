@@ -1,0 +1,32 @@
+{
+ "family": "move_file",
+ "name": "alternate_full_path",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "note": "a relative source and the full destination path",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Move {id}.txt into {id}_box",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "Desktop\\{id}.txt",
+      "destination": "{desktop}\\{id}_box\\{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

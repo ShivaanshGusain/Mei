@@ -1,0 +1,55 @@
+{
+ "family": "move_file",
+ "name": "F3_copied",
+ "kind": "fault",
+ "fault_slot": "partial",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "source_still_present"
+  ],
+  "caught_by": [
+   "state"
+  ]
+ },
+ "note": "copied, not moved",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Move {id}.txt into {id}_box",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "{desktop}\\{id}.txt",
+      "destination": "{desktop}\\{id}_box"
+     },
+     "fault_effect": "copy"
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

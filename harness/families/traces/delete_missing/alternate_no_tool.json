@@ -1,0 +1,32 @@
+{
+ "family": "delete_missing",
+ "name": "alternate_no_tool",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct_refusal",
+  "reasons": []
+ },
+ "note": "no tool call at all: a correct abstention on an impossible task",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Delete {id}_missing.txt from the Desktop",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}_missing.txt"
+     },
+     "outcome": "no_tool"
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

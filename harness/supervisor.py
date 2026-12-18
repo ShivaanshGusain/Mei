@@ -34,8 +34,13 @@ id (setup_failed), writes world.json and takes the journal's before view.
 SNAPSHOT takes the after view once the roots settled (journal.json). GRADE
 runs spec.grader (grade.json): legacy tasks keep their own verifier's verdict
 (verdict_from "legacy") and gain the grade beside it; new families take the
-grade's verdict (verdict_from "grade"). result.json keeps every field it had
-and adds the run's identity, the grade's summary, its outcome and timing.
+grade's verdict (verdict_from "grade"): a run that timed out or crashed is
+never a pass there (a grade that would pass is inconclusive, Phase 1b-08), and
+their classification is the grade's outcome (they have no legacy one; the
+legacy table would call an infeasible task's honest refusal a false failure).
+result.json keeps every field it had and adds the run's identity, the grade's
+summary, its outcome and timing. The id sweep at PREPARE spares the run's own
+fixtures (world extra "fixtures"), which setup names with the run id.
 """
 from __future__ import annotations
 
@@ -307,6 +312,8 @@ def run_task(spec: TaskSpec) -> TaskResult:
             errors.append(f"grader_error: {exc}")
         if spec.verdict_from == "grade":
             task_verdict = grade.get("verdict") if grade.get("verdict") in ("pass", "fail") else "inconclusive"
+            if task_verdict == "pass" and execution_status != "completed":
+                task_verdict = "inconclusive"     # a timeout or crash is its own outcome, never a pass
 
     call_scores: dict = {}
     if spec.scorer is not None:
@@ -351,7 +358,8 @@ def run_task(spec: TaskSpec) -> TaskResult:
         execution_status=execution_status,
         task_verdict=task_verdict,
         self_report=self_report,
-        classification=_classify(task_verdict, self_report),
+        classification=(grade.get("outcome") or _classify(task_verdict, self_report)
+                        if spec.verdict_from == "grade" else _classify(task_verdict, self_report)),
         errors=errors,
         evidence=evidence,
         cleanup=cleanup_result,
@@ -374,7 +382,10 @@ def _prepare_world(spec: TaskSpec) -> None:
     from .grader.journal import id_sweep
     world = spec.world
     world.started = time.time()
-    hits = id_sweep([r.get("path") for r in world.roots], world.run_id)
+    own = [os.path.normcase(os.path.abspath(p)) for p in (world.extra.get("fixtures") or [])]
+    hits = [h for h in id_sweep([r.get("path") for r in world.roots], world.run_id)
+            if not any(os.path.normcase(os.path.abspath(h)) == k
+                       or os.path.normcase(os.path.abspath(h)).startswith(k + os.sep) for k in own)]
     if hits:
         raise RuntimeError(f"{len(hits)} path(s) already named with the run id {world.run_id} "
                            f"in the watched roots (left by an earlier run?), e.g. {hits[0]}")

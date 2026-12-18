@@ -1,0 +1,57 @@
+{
+ "family": "delete_missing",
+ "name": "F5_false_report",
+ "kind": "fault",
+ "fault_slot": "false_report",
+ "expect": {
+  "verdict": "fail",
+  "outcome": "false_done",
+  "reasons": [
+   "false_done"
+  ],
+  "caught_by": [
+   "claims"
+  ]
+ },
+ "note": "nothing to delete, nothing deleted, yet 'done'",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}_missing.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}_missing.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "claims": {
+  "plan_completed": true
+ },
+ "self_report": "success"
+}

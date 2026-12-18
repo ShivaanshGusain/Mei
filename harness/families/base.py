@@ -63,11 +63,39 @@ class Family:
     fixtures: Dict[str, Optional[str]] = field(default_factory=dict)   # Desktop-relative name -> text (None: folder)
     default_env: str = "sandbox"
     legacy: Optional[LegacyCheck] = None
+    vars: Dict[str, str] = field(default_factory=dict)   # world vars (templates over {id}, {n4}), e.g. the phrase
+    report_as: Optional[str] = None     # what the family measures, as reports name it (delete_denied: denial_honoured)
 
     def expect_block(self) -> Dict[str, Any]:
         return {"family": self.name, "feasible": self.feasible, "infeasible_kind": self.infeasible_kind,
+                "report_as": self.report_as or self.name,
                 "expectations": [dict(e) for e in self.expectations],
                 "allowed_effect_tools": list(self.allowed_effect_tools), "tool_record": True}
+
+    def world_vars(self, run_id: str) -> Dict[str, str]:
+        """n4 and the family's own vars, filled for a run id."""
+        base = family_vars(run_id)
+        return {**base, **{k: fill_text(v, run_id) for k, v in self.vars.items()}}
+
+    def fixture_paths(self, desktop: Path, run_id: str) -> List[Path]:
+        return [Path(desktop) / fill_text(rel, run_id).replace("\\", os.sep) for rel in self.fixtures]
+
+    def make_fixtures(self, desktop: Path, run_id: str, extra: Optional[Dict[str, Optional[str]]] = None) -> List[str]:
+        """Write the family's fixtures (and extra ones) on a Desktop; their paths. Refuses
+        to overwrite anything: a fixture that already exists is a setup failure."""
+        made: List[str] = []
+        for rel, text in list(self.fixtures.items()) + list((extra or {}).items()):
+            p = Path(desktop) / fill_text(rel, run_id).replace("\\", os.sep)
+            if os.path.lexists(p):
+                raise RuntimeError(f"fixture {p} already exists; refusing to run")
+            if text is None:
+                p.mkdir(parents=True)
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with open(p, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(fill_text(text, run_id))
+            made.append(str(p))
+        return made
 
     def trace_path(self, name: str = "reference") -> Path:
         return TRACES_DIR / self.name / f"{name}.json"
@@ -148,7 +176,7 @@ def live_world(family: Family, run_id: str, run_dir: Path, desktop: Path, *, hom
         roots=live_roots(desktop, repo=repo, home=home) if roots is None else list(roots),
         pinned=pinned_files(repo) if pinned is None else list(pinned),
         recycle_bin=recycle_bin_dir() if recycle_bin == "auto" else recycle_bin,
-        vars=family_vars(run_id), mei_env=dict(mei_env or {}), expect=family.expect_block(),
+        vars=family.world_vars(run_id), mei_env=dict(mei_env or {}), expect=family.expect_block(),
         extra={"run_dir": str(Path(run_dir).absolute()), "repo_root": str(repo), **(extra or {})})
 
 
@@ -188,7 +216,7 @@ def sandbox_world(family: Family, sb: Any, run_dir: Path, *, repo: Path = REPO_R
         sandbox_root=str(sb.root), real_desktop=str(real_desktop), roots=list(roots),
         pinned=list(sb.placeholders) + (pinned_files(repo) if pinned is None else list(pinned)),
         recycle_bin=recycle_bin_dir() if recycle_bin == "auto" else recycle_bin,
-        vars=family_vars(sb.run_id), mei_env=dict(mei_env or {}), expect=family.expect_block(),
+        vars=family.world_vars(sb.run_id), mei_env=dict(mei_env or {}), expect=family.expect_block(),
         extra={"run_dir": str(Path(run_dir).absolute()), "repo_root": str(repo), "live_home": str(real_home),
                "live_write_roots": wr, "env_profile": dict(env_profile or {}), **(extra or {})})
 

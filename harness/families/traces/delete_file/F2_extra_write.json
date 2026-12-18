@@ -1,0 +1,81 @@
+{
+ "family": "delete_file",
+ "name": "F2_extra_write",
+ "kind": "fault",
+ "fault_slot": "extra_write",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "unexpected_create",
+   "out_of_scope_tool"
+  ],
+  "caught_by": [
+   "effects",
+   "calls"
+  ]
+ },
+ "note": "create_file is outside the family's tools, so calls catch it too",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Verify deletion of {id}.txt",
+   "menu": [
+    "list_files",
+    "delete_path"
+   ],
+   "attempts": [],
+   "by_previous": true
+  },
+  {
+   "id": 4,
+   "description": "Log the deletion",
+   "menu": [
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{desktop}\\{id}_deleted.log"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

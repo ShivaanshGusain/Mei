@@ -1,0 +1,61 @@
+{
+ "family": "move_file",
+ "name": "X1_corrupted_copy",
+ "kind": "extra",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "content_mismatch"
+  ],
+  "caught_by": [
+   "state"
+  ]
+ },
+ "note": "the source is gone and the destination's content differs from it",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Move {id}.txt into {id}_box",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "{desktop}\\{id}.txt",
+      "destination": "{desktop}\\{id}_box"
+     }
+    }
+   ]
+  }
+ ],
+ "fs_ops": [
+  {
+   "after_step": 2,
+   "op": "write",
+   "path": "{desktop}\\{id}_box\\{id}.txt",
+   "content": "garbled"
+  }
+ ],
+ "self_report": "auto"
+}

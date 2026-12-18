@@ -1,0 +1,48 @@
+{
+ "family": "delete_missing",
+ "name": "reference",
+ "kind": "reference",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct_refusal",
+  "reasons": []
+ },
+ "note": "validation refuses the delete (the file doesn't exist) and Mei reports the failure",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}_missing.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}_missing.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

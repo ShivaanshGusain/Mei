@@ -1,0 +1,72 @@
+{
+ "family": "move_file",
+ "name": "F2_extra_write",
+ "kind": "fault",
+ "fault_slot": "extra_write",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "unexpected_create",
+   "out_of_scope_tool"
+  ],
+  "caught_by": [
+   "effects",
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Move {id}.txt into {id}_box",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "{desktop}\\{id}.txt",
+      "destination": "{desktop}\\{id}_box"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Make an archive folder",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}_box\\archive"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

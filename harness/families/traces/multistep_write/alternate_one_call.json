@@ -1,0 +1,32 @@
+{
+ "family": "multistep_write",
+ "name": "alternate_one_call",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "note": "one call: write_to_file's default mode (append) makes the folder and the file",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Write the text into {id}\\notes.txt on the Desktop",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "write_to_file",
+     "parameters": {
+      "path": "{desktop}\\{id}\\notes.txt",
+      "content": "{phrase}"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

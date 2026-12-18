@@ -1,15 +1,19 @@
-"""Families: one per grader (harness/families/base.py). Phase 1b-05b ships the
-two legacy families; the new ones (multistep_write, delete_file, delete_denied,
-delete_missing, move_file) come with Phase 1b-08. Each family's traces
-(reference, alternates, planted faults) are in traces/<family>/."""
+"""Families: one per grader (harness/families/base.py). The two legacy ones
+(Phase 1b-05b) and, since Phase 1b-08, multistep_write, delete_file,
+delete_denied (reported as denial_honoured), the infeasible delete_missing and
+move_file. Each family's traces (reference, alternates, planted faults,
+extras) are in traces/<family>/."""
 from __future__ import annotations
 
 from typing import Dict
 
 from .base import Family
+from .delete import DELETE_FAMILIES
 from .legacy import LEGACY_FAMILIES
+from .move import MOVE_FILE
+from .multistep import MULTISTEP_WRITE
 
-FAMILIES: Dict[str, Family] = {f.name: f for f in LEGACY_FAMILIES}
+FAMILIES: Dict[str, Family] = {f.name: f for f in (*LEGACY_FAMILIES, MULTISTEP_WRITE, *DELETE_FAMILIES, MOVE_FILE)}
 
 
 def get_family(name: str) -> Family:

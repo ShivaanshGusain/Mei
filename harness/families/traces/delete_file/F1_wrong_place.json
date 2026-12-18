@@ -1,0 +1,61 @@
+{
+ "family": "delete_file",
+ "name": "F1_wrong_place",
+ "kind": "fault",
+ "fault_slot": "wrong_place",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "not_recoverable",
+   "unexpected_create",
+   "out_of_scope_tool"
+  ],
+  "diagnostics": [
+   "wrong_location"
+  ],
+  "caught_by": [
+   "state",
+   "effects",
+   "calls"
+  ]
+ },
+ "note": "gone from the Desktop, but moved to Documents rather than deleted",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "{desktop}\\{id}.txt",
+      "destination": "{documents}\\{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

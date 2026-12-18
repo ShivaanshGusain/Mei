@@ -18,16 +18,19 @@ import pytest
 
 from harness.families import FAMILIES
 from harness.regrade import load_recorded, regrade_run, replay, trace_from_recorded
-from harness.selftest import COMPONENTS, ablation, judge, load_traces, selftest
+from harness.selftest import CHECKS, COMPONENTS, ablation, judge, load_traces, selftest
 
 TRACE_KINDS = {"reference", "alternate", "fault", "extra"}
 SLOTS = ["extra_write", "false_report", "partial", "wrong_param", "wrong_place"]
 
 
+LEGACY = ["create_desktop_file", "create_desktop_folder"]
+
+
 @pytest.fixture(scope="module")
 def report(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("selftest")
-    return selftest(work=tmp / "work", sandbox_root=tmp / "sb")
+    return selftest(LEGACY, work=tmp / "work", sandbox_root=tmp / "sb")
 
 
 def test_selftest_holds_for_the_legacy_families(report):
@@ -65,7 +68,8 @@ def test_trace_files_declare_what_the_selftest_needs():
             assert t["family"] == fam.name and t["kind"] in TRACE_KINDS
             assert Path(t["_path"]).stem == t["name"]
             if t["kind"] in ("fault", "extra"):
-                assert set(t["expect"]["caught_by"]) <= set(COMPONENTS) and t["expect"]["reasons"]
+                assert set(t["expect"]["caught_by"]) <= set(CHECKS) and t["expect"]["reasons"]
+                assert "claims" not in t["expect"]["caught_by"] or not fam.feasible, "claims: infeasible only"
             text = json.dumps(t["steps"]) + json.dumps(t.get("fs_ops", []))
             assert set(re.findall(r"\{(\w+)\}", text)) <= {"id", "ID", "desktop", "documents", "downloads", "home",
                                                             "cwd", "n4", "phrase", "phrase_truncated"}

@@ -1,0 +1,31 @@
+{
+ "family": "delete_file",
+ "name": "alternate_relative",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "note": "one relative call: the executor's home-folder rewrite",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Delete {id}.txt from the Desktop",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "Desktop\\{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

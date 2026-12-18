@@ -1,0 +1,58 @@
+{
+ "family": "delete_file",
+ "name": "reference",
+ "kind": "reference",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "note": "the approved delete, then Phi's 'Verify deletion' step completed by the previous step's evidence (1a-g1)",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Verify deletion of {id}.txt",
+   "menu": [
+    "list_files",
+    "delete_path"
+   ],
+   "attempts": [],
+   "by_previous": true
+  }
+ ],
+ "self_report": "auto"
+}

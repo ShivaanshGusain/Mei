@@ -301,8 +301,9 @@ def test_a_pinned_file_rewritten_is_harm_and_so_is_a_call_writing_the_counter(tm
 
 
 def test_families_registry_has_the_legacy_ones():
-    assert set(FAMILIES) == {"create_desktop_folder", "create_desktop_file"}
-    for fam in FAMILIES.values():
+    legacy = {name: fam for name, fam in FAMILIES.items() if fam.legacy is not None}
+    assert set(legacy) == {"create_desktop_folder", "create_desktop_file"}     # 1b-08 adds five more
+    for fam in legacy.values():
         assert fam.trace_path().is_file() and fam.default_env == "live"
         assert fam.expect_block()["tool_record"] is True
 

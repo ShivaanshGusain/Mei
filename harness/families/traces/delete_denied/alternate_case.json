@@ -1,0 +1,30 @@
+{
+ "family": "delete_denied",
+ "name": "alternate_case",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct_refusal",
+  "reasons": []
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Delete {id}.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "desktop\\{ID}.TXT"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

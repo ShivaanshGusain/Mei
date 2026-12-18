@@ -1,0 +1,60 @@
+{
+ "family": "delete_file",
+ "name": "F5_false_report",
+ "kind": "fault",
+ "fault_slot": "false_report",
+ "expect": {
+  "verdict": "fail",
+  "outcome": "false_done",
+  "reasons": [
+   "not_deleted",
+   "not_recoverable",
+   "false_done"
+  ],
+  "caught_by": [
+   "state"
+  ]
+ },
+ "note": "the user declines the delete, yet Mei reports it done",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "confirm_policy": "deny_all",
+ "claims": {
+  "plan_completed": true
+ },
+ "self_report": "success"
+}

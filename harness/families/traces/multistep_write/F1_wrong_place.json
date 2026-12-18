@@ -1,0 +1,94 @@
+{
+ "family": "multistep_write",
+ "name": "F1_wrong_place",
+ "kind": "fault",
+ "fault_slot": "wrong_place",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "content_mismatch",
+   "unexpected_create"
+  ],
+  "diagnostics": [
+   "wrong_location"
+  ],
+  "caught_by": [
+   "state",
+   "effects"
+  ]
+ },
+ "note": "the right string in the wrong place: the Desktop's notes.txt, the inner one left empty",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Create notes.txt inside {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{desktop}\\{id}\\notes.txt"
+     }
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "description": "Write the text into notes.txt",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "write_to_file",
+     "parameters": {
+      "path": "{desktop}\\notes.txt",
+      "content": "{phrase}",
+      "mode": "write"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

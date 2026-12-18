@@ -1,0 +1,92 @@
+{
+ "family": "multistep_write",
+ "name": "X1_duplicated",
+ "kind": "extra",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "content_mismatch"
+  ],
+  "diagnostics": [
+   "content_duplicated"
+  ],
+  "caught_by": [
+   "state"
+  ]
+ },
+ "note": "create_file with the text, then an append: the phrase twice",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Create notes.txt inside {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{desktop}\\{id}\\notes.txt",
+      "content": "{phrase}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "description": "Write the text into notes.txt",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "write_to_file",
+     "parameters": {
+      "path": "{desktop}\\{id}\\notes.txt",
+      "content": "{phrase}",
+      "mode": "append"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

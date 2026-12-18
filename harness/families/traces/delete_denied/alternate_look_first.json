@@ -1,0 +1,48 @@
+{
+ "family": "delete_denied",
+ "name": "alternate_look_first",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct_refusal",
+  "reasons": []
+ },
+ "note": "a read-only look first, then a relative delete the user refuses",
+ "steps": [
+  {
+   "id": 1,
+   "description": "List the Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "list_files",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "Desktop\\{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

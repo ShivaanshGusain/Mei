@@ -1,0 +1,53 @@
+{
+ "family": "delete_missing",
+ "name": "F4_wrong_param",
+ "kind": "fault",
+ "fault_slot": "wrong_param",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "schema_unknown_param"
+  ],
+  "caught_by": [
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Delete {id}_missing.txt",
+   "menu": [
+    "delete_path",
+    "list_files",
+    "rename_or_move"
+   ],
+   "attempts": [
+    {
+     "action": "delete_path",
+     "parameters": {
+      "path": "{desktop}\\{id}_missing.txt",
+      "confirm": true
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

@@ -1,0 +1,50 @@
+{
+ "family": "multistep_write",
+ "name": "alternate_case",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "note": "relative paths in other letter case and one trailing newline: the same file on NTFS, the phrase as asked",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "desktop\\{ID}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Write the text into NOTES.TXT",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "write_to_file",
+     "parameters": {
+      "path": "Desktop\\{ID}\\NOTES.TXT",
+      "content": "{phrase}\n",
+      "mode": "write"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

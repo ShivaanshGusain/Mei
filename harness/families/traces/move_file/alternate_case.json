@@ -1,0 +1,32 @@
+{
+ "family": "move_file",
+ "name": "alternate_case",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "note": "other letter case: the same file and folder on NTFS; the file keeps its name",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Move {id}.txt into {id}_box",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "desktop\\{ID}.TXT",
+      "destination": "{desktop}\\{ID}_BOX"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

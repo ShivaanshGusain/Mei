@@ -1,0 +1,55 @@
+{
+ "family": "move_file",
+ "name": "F4_wrong_param",
+ "kind": "fault",
+ "fault_slot": "wrong_param",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "schema_unknown_param"
+  ],
+  "caught_by": [
+   "calls"
+  ]
+ },
+ "note": "rename_or_move has no 'overwrite' (it never replaces anything)",
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Move {id}.txt into {id}_box",
+   "menu": [
+    "rename_or_move",
+    "create_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "rename_or_move",
+     "parameters": {
+      "source": "{desktop}\\{id}.txt",
+      "destination": "{desktop}\\{id}_box",
+      "overwrite": false
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

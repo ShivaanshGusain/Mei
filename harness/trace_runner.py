@@ -24,6 +24,8 @@ Trace file (DESIGN.md Appendix A):
    "command": optional command text,
    "markers": {"no_plan": bool, "refused_before_planning": "reason"},
    "steps": [{"id", "description", "menu": [...], "by_previous": bool,
+              "continue_on_failure": bool (a failed step doesn't end the plan: a core
+                                     that goes on after a refusal; PLAN_FAILED comes at the end),
               "attempts": [{"action", "parameters", "outcome": executed|no_tool|blocked_off_menu|
                             blocked_type_mismatch|blocked_duplicate|unparseable,
                             "fault_effect": none|permanent|truncate|copy|fail, "bypass_gate": bool,
@@ -35,7 +37,11 @@ Trace file (DESIGN.md Appendix A):
               "step_events": [{"after_step": N, "action", "parameters", "data"}]},
    "self_report": auto|success|failure,
    "confirm_policy": family|deny_all|{"approve": [...], "default": ...},
-   "literal": bool (a replay: strings are taken as they are, no placeholders)}
+   "literal": bool (a replay: strings are taken as they are, no placeholders),
+   "fixtures": {Desktop-relative name: text or null (a folder)} and
+   "unwatched": [folder names the journal doesn't descend into], read by the
+   mock task at setup (harness/tasks.py), not here: a user's file in a place
+   no snapshot covers (Phase 1b-08, delete_file X3/X4)}
 Placeholders in strings: {id}, {ID} (the id in capitals), {n4}, {phrase},
 {phrase_truncated}, {desktop}, {documents}, {downloads}, {home}, {cwd} and
 every world var.
@@ -178,6 +184,7 @@ class Runner:
         ctx = self.context_factory()
         previous = None
         all_ok = True
+        plan_failed: Optional[Dict[str, Any]] = None      # a failure a later step was allowed to follow
         for i, step in enumerate(t.get("steps") or []):
             sid = step.get("id", i + 1)
             desc = self.fill(step.get("description") or f"Step {sid}")
@@ -250,11 +257,18 @@ class Runner:
                 action, params = last_call or (None, {})
                 self.mei_event("PLAN_STEP_FAILED", "MicroPlanner", action=action or "", parameters=params or {},
                                error=last_error or "unknown error")
-                self.mei_event("PLAN_FAILED", "MicroPlanner", **({"reason": declined, "error": declined}
-                                                                if declined else {}))
                 all_ok = False
+                if step.get("continue_on_failure"):
+                    if plan_failed is None or (declined and not plan_failed):
+                        plan_failed = {"reason": declined, "error": declined} if declined else {}
+                    continue
+                self.mei_event("PLAN_FAILED", "MicroPlanner", **({"reason": declined, "error": declined}
+                                                                if declined else (plan_failed or {})))
+                plan_failed = None
                 break
             previous = sid
+        if plan_failed is not None:
+            self.mei_event("PLAN_FAILED", "MicroPlanner", **plan_failed)
         return all_ok
 
     def finish(self, all_ok: bool) -> bool:
