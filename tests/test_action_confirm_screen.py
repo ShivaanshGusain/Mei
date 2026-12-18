@@ -17,6 +17,10 @@ has been shown, with the app focused, for ActionConfirmScreen.ARM_DELAY_S
 and only once the terminal has reported a focus change this session; until
 then Allow takes keys only. Keys and Deny work at once. Quitting with the
 dialog open still writes the gate's decision line to the run log.
+
+Phase 1a-g2: a dialog shown while the terminal is in the background gives
+Deny the focus as soon as the app has focus again (N2), and an _arm that an
+old timer had already queued is ignored (N5).
 """
 import asyncio
 import queue
@@ -469,7 +473,8 @@ def test_a_click_right_after_the_dialog_opens_is_ignored(monkeypatch, printed):
     assert focused == "deny", "the ignored click did not move focus to Allow (Enter would approve)"
     assert results == [False]
     assert printed == ["[ConfirmDialog] Ignored a click on 'Allow once' right after the dialog opened "
-                       "or the window got focus; click again, or use Tab and Enter."], (
+                       "or the window got focus; click again in a moment, or press Tab until "
+                       "'Allow once' is highlighted and press Enter."], (
         "its own prefix: '[PermissionGate]' lines count decisions")
 
 
@@ -691,7 +696,8 @@ def test_without_focus_reports_a_click_on_allow_never_counts(monkeypatch, printe
     assert still_up and focused == "deny", "ignored, and focus stayed on Deny"
     assert results == [True], "Tab then Enter allows"
     assert printed == ["[ConfirmDialog] Ignored a click on 'Allow once': this terminal has not reported "
-                       "focus changes, so only Tab then Enter allows."]
+                       "focus changes, so only keys allow: press Tab until 'Allow once' is highlighted "
+                       "and press Enter."]
 
 
 def test_the_first_focus_report_turns_clicks_on(monkeypatch, printed):
@@ -728,6 +734,172 @@ def test_focus_changes_are_logged(monkeypatch, printed):
     _, seen = run_with_dialog(script, focus_reports=False)
     assert seen is True
     assert printed == ["[TUI] app focus lost", "[TUI] app focus regained"]
+
+
+# ── 1a-g2: a dialog shown while the terminal is in the background (N2) ──────
+# Textual applies AUTO_FOCUS only while app_focus is True
+# (Screen._update_auto_focus), and the delete plan opens File Explorer just
+# before the dialog: no button had focus, the first Tab went to Deny and
+# Tab, Enter denied (Windows run, 2026-12-17: it took Tab, Tab).
+
+def run_dialog_shown_unfocused(script):
+    """The app loses focus (a reported AppBlur), then the dialog is pushed;
+    runs `await script(pilot, app, dialog)`. Returns (dismiss results, the
+    script's return)."""
+    from Mei.cli.tui import ActionConfirmScreen, MeiTUI
+    results = []
+
+    class Host(App):
+        on_app_focus = MeiTUI.on_app_focus
+        on_app_blur = MeiTUI.on_app_blur
+        _disarm_action_confirms = MeiTUI._disarm_action_confirms
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._action_confirms = {}
+            self.focus_reports_seen = True
+
+    app = Host()
+
+    async def run():
+        async with app.run_test(size=(100, 40)) as pilot:
+            app.post_message(events.AppBlur())
+            assert await until(pilot, lambda: app.app_focus is False)
+            dialog = ActionConfirmScreen(request())
+            app._action_confirms["r1"] = dialog
+            app.push_screen(dialog, results.append)
+            assert await until(pilot, lambda: app.screen is dialog)
+            await pilot.pause()
+            return await script(pilot, app, dialog)
+
+    return results, asyncio.run(run())
+
+
+def focused_id(app):
+    return app.focused.id if app.focused else None
+
+
+def test_a_dialog_shown_unfocused_gives_deny_the_focus_when_the_app_is_back(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        before = focused_id(app)
+        app.post_message(events.AppFocus())
+        await pilot.pause()
+        after = focused_id(app)
+        await pilot.press("tab")
+        tabbed = focused_id(app)
+        await pilot.press("enter")
+        await pilot.pause()
+        return before, after, tabbed
+
+    results, (before, after, tabbed) = run_dialog_shown_unfocused(script)
+    assert before is None, "Textual focused nothing while the app was unfocused (N2)"
+    assert (after, tabbed) == ("deny", "allow")
+    assert results == [True], "one Tab reaches 'Allow once', as in a dialog shown with the app focused"
+
+
+def test_enter_after_the_app_is_back_denies(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        app.post_message(events.AppFocus())
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+
+    results, _ = run_dialog_shown_unfocused(script)
+    assert results == [False]
+
+
+def test_a_key_that_brings_the_app_back_finds_deny_focused(monkeypatch):
+    """No AppFocus first: App.on_event sets app_focus on the key itself
+    (textual/app.py:4067), before the key reaches the dialog."""
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        await pilot.press("enter")
+        await pilot.pause()
+        return app.app_focus
+
+    results, focus = run_dialog_shown_unfocused(script)
+    assert focus is True and results == [False]
+
+
+def test_the_click_that_brings_the_app_back_leaves_deny_focused(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        kw = mouse_kw(dialog)
+        app.post_message(events.MouseDown(**kw))
+        app.post_message(events.MouseUp(**kw))
+        await pilot.pause(0.2)
+        state = (app.app_focus, app.screen is dialog, focused_id(app))
+        await pilot.press("enter")
+        await pilot.pause()
+        return state
+
+    results, state = run_dialog_shown_unfocused(script)
+    assert state == (True, True, "deny") and results == [False]
+
+
+def test_disarm_never_moves_a_focus_the_user_chose(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        await pilot.press("tab")
+        dialog.disarm()
+        await pilot.pause()
+        return focused_id(app)
+
+    results, focused = run_with_dialog(script)
+    assert focused == "allow" and results == []
+
+
+# ── 1a-g2: an _arm the old timer already queued (N5) ─────────────────────────
+# set_timer runs its callback through call_next, so Timer.stop() does not take
+# back an _arm that the old timer has already queued. Without a check it armed
+# Allow right after a refocus and dropped the reference to the new timer.
+
+def test_an_arm_queued_before_a_new_disarm_is_ignored(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        queued = []
+        real = dialog.set_timer
+        monkeypatch.setattr(dialog, "set_timer",
+                            lambda delay, callback=None, **kw: queued.append(callback) or real(delay, callback, **kw))
+        dialog.disarm()            # the old timer: it expires and queues its _arm ...
+        dialog.disarm()            # ... and the focus comes back before that _arm runs
+        current = dialog._arm_timer
+        queued[0]()                # the old timer's _arm runs now
+        stale = (dialog.pointer_armed, dialog._arm_timer is current)
+        queued[1]()                # the current timer's _arm
+        return stale, dialog.pointer_armed, dialog._arm_timer
+
+    results, (stale, now, timer) = run_with_dialog(script)
+    assert stale == (False, True), "the stale _arm neither armed nor dropped the current timer"
+    assert now is True and timer is None and results == []
+
+
+def test_an_arm_queued_before_the_dialog_was_covered_is_ignored(monkeypatch):
+    arm_delay(monkeypatch, NEVER)
+
+    async def script(pilot, app, dialog):
+        queued = []
+        real = dialog.set_timer
+        monkeypatch.setattr(dialog, "set_timer",
+                            lambda delay, callback=None, **kw: queued.append(callback) or real(delay, callback, **kw))
+        dialog.disarm()
+        app.push_screen(Other())
+        await pilot.pause()
+        app.pop_screen()           # resumed: disarm() again
+        await pilot.pause()
+        queued[0]()                # the _arm queued before the other screen came
+        return app.screen is dialog, dialog.pointer_armed, dialog._arm_timer is not None
+
+    results, state = run_with_dialog(script)
+    assert state == (True, False, True)
 
 
 # ── Phase 1a-f review: quitting with the dialog open still logs the decision ─

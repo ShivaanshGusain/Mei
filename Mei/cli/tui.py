@@ -173,21 +173,28 @@ class AllowOnceButton(Button):
         event.stop()
         event.prevent_default()          # Button._on_click does not run
         # Not "[PermissionGate]": counting those lines counts decisions.
+        # 1a-g2 (N2): "Tab then Enter" is not the rule: Tab moves on from
+        # whatever has focus, so the hint names the button to reach.
         if _focus_reports_seen(self.app):
             print("[ConfirmDialog] Ignored a click on 'Allow once' right after the dialog opened "
-                  "or the window got focus; click again, or use Tab and Enter.")
+                  "or the window got focus; click again in a moment, or press Tab until "
+                  "'Allow once' is highlighted and press Enter.")
         else:
             print("[ConfirmDialog] Ignored a click on 'Allow once': this terminal has not reported "
-                  "focus changes, so only Tab then Enter allows.")
+                  "focus changes, so only keys allow: press Tab until 'Allow once' is highlighted "
+                  "and press Enter.")
 
 
 class ActionConfirmScreen(ModalScreen):
     """Asks the user to allow ONE destructive tool call, exactly as shown."""
 
-    # Deny has focus: Enter pressed while the dialog pops up during typing
-    # denies (Textual's Button reacts to Enter only; Space and letters do
-    # nothing). The App's Esc (cancel) is inactive under a modal, so the
-    # dialog has its own.
+    # Deny gets the focus, so Enter pressed while the dialog pops up during
+    # typing denies (Textual's Button reacts to Enter only; Space and letters
+    # do nothing). AUTO_FOCUS does it only when the dialog is shown while the
+    # app has focus (Textual's Screen._update_auto_focus); a dialog shown
+    # while the terminal is in the background gets it from disarm() once the
+    # app has focus again (1a-g2, N2). The App's Esc (cancel) is inactive
+    # under a modal, so the dialog has its own.
     AUTO_FOCUS = "#deny"
     # Mouse clicks on "Allow once" count only after the dialog has been shown,
     # with the app focused, for this long (Phase 1a-f3), and only once the
@@ -195,8 +202,8 @@ class ActionConfirmScreen(ModalScreen):
     # reports the click that brought the window back looks like any other,
     # so Allow then takes keys only and CLICK_HINT says so. Keys and Deny: at once.
     ARM_DELAY_S = 1.0
-    CLICK_HINT = ("Use Tab then Enter to allow (mouse clicks on Allow are off until this terminal "
-                  "reports focus changes).")
+    CLICK_HINT = ("To allow, press Tab until 'Allow once' is highlighted and press Enter (mouse "
+                  "clicks on Allow are off until this terminal reports focus changes).")
     BINDINGS = [Binding("escape", "deny", "Deny", show=True)]
     CSS = """
     ActionConfirmScreen { align: center middle; }
@@ -220,6 +227,7 @@ class ActionConfirmScreen(ModalScreen):
         self.expired = False
         self.pointer_armed = False
         self._arm_timer = None
+        self._arm_generation = 0   # which disarm() the pending _arm belongs to (N5)
 
     def compose(self) -> ComposeResult:
         r = self._request
@@ -252,22 +260,46 @@ class ActionConfirmScreen(ModalScreen):
     def disarm(self) -> None:
         """Ignore mouse clicks on Allow for ARM_DELAY_S from now (keys still count).
         On open, on resume (a screen above closed) and on any app focus change
-        or focus report (the first one also hides CLICK_HINT)."""
+        or focus report (the first one also hides CLICK_HINT). Also gives Deny
+        the focus when the app has it and nothing in the dialog has (N2)."""
         self.pointer_armed = False
         try:
             self.query_one("#click-hint").display = not _focus_reports_seen(self.app)
         except Exception:
             pass
+        self._focus_deny_if_none_has_focus()
+        # 1a-g2 (N5): stop() does not take back an _arm the old timer has
+        # already queued (set_timer runs it through call_next); the
+        # generation tells that one it is stale.
+        self._arm_generation += 1
+        generation = self._arm_generation
         if self._arm_timer is not None:
             self._arm_timer.stop()
-        self._arm_timer = self.set_timer(self.ARM_DELAY_S, self._arm)
+        self._arm_timer = self.set_timer(self.ARM_DELAY_S, lambda: self._arm(generation))
 
-    def _arm(self) -> None:
-        # Runs in the timer's task: must not raise (Textual would end the app).
+    def _focus_deny_if_none_has_focus(self) -> None:
+        """1a-g2 (N2): a dialog shown while the app was unfocused got no focus
+        (AUTO_FOCUS applies only while app_focus is True), so the first Tab
+        went to Deny and Enter denied. Called from disarm(), i.e. also on the
+        app_focus change a key or mouse-down makes (App.on_event) before that
+        event reaches the dialog. Never moves a focus the user chose."""
+        try:
+            if self.app.app_focus and self.is_active and self.focused is None:
+                self.set_focus(self.query_one("#deny"))
+        except Exception:
+            pass
+
+    def _arm(self, generation: int) -> None:
+        # Queued by the timer (set_timer -> call_next) and run by this
+        # screen's message loop: must not raise (Textual would end the app).
+        # An _arm from a timer that a later disarm() replaced is stale: it
+        # must neither arm nor drop the reference to the current timer (N5).
         # Not armed while the app is unfocused or another screen is on top;
         # the focus change or the resume disarms again and restarts the timer.
         # Never armed before the terminal has reported a focus change: the
         # first report disarms again and restarts the timer.
+        if generation != self._arm_generation:
+            return
         self._arm_timer = None
         try:
             self.pointer_armed = (_focus_reports_seen(self.app) and bool(self.app.app_focus)
