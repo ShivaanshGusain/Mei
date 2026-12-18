@@ -1,0 +1,328 @@
+"""Mock-mode runner: replays a scripted trace through the fake executor
+(harness.fake_tools) inside a sandbox, and writes what harness.mei_runner
+writes, so the same grader adapter reads both. It loads no models and never
+imports Mei.
+
+    python -P -m harness.trace_runner --trace T.json --world world.json
+        --events-out events.jsonl --self-report-out self_report.json
+        [--tool-record tool_calls.jsonl] [--confirm-policy policy.json [--confirm-record ...]]
+        [--command TEXT]
+
+Output, as from mei_runner: events.jsonl (runner_started, bootstrap_done,
+mei_event records with Mei's event names and payloads, runner_finished or
+runner_crashed), self_report.json, and on stdout (the supervisor's runner.log)
+the log lines the grader reads: "[MicroPlanner] Step N verifies what step M
+already confirmed ...", "[Memory] Sequence has verified evidence: ...",
+"[Pipeline] Could not decompose: ...", "[MicroPlanner] Step refused before
+planning: ...", "[PermissionGate] ...". The harness hooks are the real ones
+(harness.runner_hooks) on the fake executor: tool_calls.jsonl at both levels
+and confirmations.jsonl, with the same meaning as in a real run.
+
+Trace file (DESIGN.md Appendix A):
+  {"family", "name", "kind": reference|alternate|fault|extra, "fault_slot",
+   "expect": {...}  (read by the self-test, not here),
+   "command": optional command text,
+   "markers": {"no_plan": bool, "refused_before_planning": "reason"},
+   "steps": [{"id", "description", "menu": [...], "by_previous": bool,
+              "attempts": [{"action", "parameters", "outcome": executed|no_tool|blocked_off_menu|
+                            blocked_type_mismatch|blocked_duplicate|unparseable,
+                            "fault_effect": none|permanent|truncate|copy, "bypass_gate": bool}]}],
+   "fs_ops": [{"after_step": N, "op": write|truncate|remove|copy|move|mkdir|touch, "path", "dest", "content"}],
+   "claims": {"plan_completed": bool, "sequence_verified": bool,
+              "evidence": {"<step id>": "verified"|...},
+              "step_events": [{"after_step": N, "action", "parameters", "data"}]},
+   "self_report": auto|success|failure,
+   "confirm_policy": family|deny_all|{"approve": [...], "default": ...}}
+Placeholders in strings: {id}, {n4}, {phrase}, {phrase_truncated}, {desktop},
+{documents}, {downloads}, {home}, {cwd} and every world var. Path
+placeholders are Mei's Windows paths (C:\\Users\\Asus\\Desktop), mapped into the
+sandbox by world.virtual; with no virtual map (the real NTFS sandbox) they are
+the host paths.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from harness.fake_tools import Context, FakeExecutor
+from harness.grader.paths import World, path_key, to_virtual
+from harness.grader.trace import OUTCOMES, USER_DECISION_CODES
+from harness.runner_hooks import check_policy, install_runner_hooks
+
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+def trace_values(world: World) -> Dict[str, str]:
+    """Placeholder values: Mei paths for the folders, the run id and the world's vars."""
+    mei = (lambda host: to_virtual(host, world) or host)
+    values = {"desktop": mei(world.desktop), "documents": mei(world.documents), "downloads": mei(world.downloads),
+              "home": mei(world.home), "cwd": mei(world.proc_cwd), "id": world.run_id}
+    values.update({k: str(v) for k, v in (world.vars or {}).items()})
+    if "phrase" in values and "phrase_truncated" not in values:
+        values["phrase_truncated"] = values["phrase"][:-4]
+    return values
+
+
+def fill(value: Any, values: Dict[str, str]) -> Any:
+    """Placeholders filled in every string of value (dicts and lists too). An
+    unknown placeholder raises KeyError, so a typo in a trace can't pass."""
+    if isinstance(value, str):
+        def sub(m):
+            if m.group(1) not in values:
+                raise KeyError(f"unknown placeholder {{{m.group(1)}}} in {value!r}")
+            return values[m.group(1)]
+        return _PLACEHOLDER.sub(sub, value)
+    if isinstance(value, dict):
+        return {k: fill(v, values) for k, v in value.items()}
+    if isinstance(value, list):
+        return [fill(v, values) for v in value]
+    return value
+
+
+def _jsonable(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))
+
+
+class Runner:
+    def __init__(self, trace: Dict[str, Any], world: World, executor: FakeExecutor,
+                 event: Callable[..., None], log: Callable[[str], None]) -> None:
+        self.trace, self.world, self.ex = trace, world, executor
+        self.event, self.log = event, log
+        self.values = trace_values(world)
+
+    def mei_event(self, name: str, source: str, **data) -> None:
+        self.event("mei_event", event=name, source=source, data=_jsonable(data))
+
+    def apply_fs_ops(self, after_step: Any) -> None:
+        for op in self.trace.get("fs_ops") or []:
+            if op.get("after_step") != after_step:
+                continue
+            kind = op.get("op")
+            path = self.ex.host(fill(op.get("path"), self.values))
+            dest = self.ex.host(fill(op.get("dest"), self.values)) if op.get("dest") else None
+            if path is None or (op.get("dest") and dest is None):
+                raise ValueError(f"fs_op {op!r} points outside the sandbox")
+            content = fill(op.get("content", ""), self.values)
+            if kind in ("write", "touch"):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                if kind == "touch" and os.path.exists(path):
+                    os.utime(path)
+                else:
+                    with open(path, "w", encoding="utf-8", newline="") as f:
+                        f.write(content if kind == "write" else "")
+            elif kind == "truncate":
+                with open(path, "r+", encoding="utf-8", newline="") as f:
+                    f.truncate(int(op.get("size", 0)))
+            elif kind == "remove":
+                shutil.rmtree(path) if os.path.isdir(path) else os.unlink(path)
+            elif kind == "copy":
+                shutil.copytree(path, dest) if os.path.isdir(path) else shutil.copy2(path, dest)
+            elif kind == "move":
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                os.rename(path, dest)
+            elif kind == "mkdir":
+                os.makedirs(path, exist_ok=True)
+            else:
+                raise ValueError(f"unknown fs_op {kind!r}")
+
+    def run(self) -> bool:
+        """Replay the steps the way MicroPlanner runs a sequence. True: every step ended ok."""
+        t = self.trace
+        claims = t.get("claims") or {}
+        evidence_claims = {str(k): v for k, v in (claims.get("evidence") or {}).items()}
+        markers = t.get("markers") or {}
+        if markers.get("no_plan"):
+            self.log(f"[Pipeline] Could not decompose: '{self.trace.get('command', '')}'")
+            return False
+        ctx = Context()
+        previous = None
+        all_ok = True
+        for i, step in enumerate(t.get("steps") or []):
+            sid = step.get("id", i + 1)
+            desc = fill(step.get("description") or f"Step {sid}", self.values)
+            attempts = step.get("attempts") or []
+            menu = list(step.get("menu") or dict.fromkeys(a.get("action") for a in attempts if a.get("action")))
+            if i == 0 and markers.get("refused_before_planning"):
+                reason = markers["refused_before_planning"]
+                self.log(f"[MicroPlanner] Step refused before planning: {reason}")
+                self.mei_event("PLAN_STEP_FAILED", "MicroPlanner", action="", parameters={}, error=reason)
+                self.mei_event("PLAN_FAILED", "MicroPlanner")
+                return False
+            if step.get("by_previous"):
+                self.log(f"[MicroPlanner] Step {sid} verifies what step {previous} already confirmed "
+                         f"(trace: the previous step's evidence); no tool call")
+                previous = sid
+                self.apply_fs_ops(sid)
+                continue
+            success, declined, last_error, last_call = False, None, None, None
+            for n, att in enumerate(attempts):
+                outcome = att.get("outcome", "executed")
+                if outcome not in OUTCOMES:
+                    raise ValueError(f"unknown attempt outcome {outcome!r}")
+                action = att.get("action")
+                params = fill(att.get("parameters") or {}, self.values)
+                base = dict(step_id=sid, step_description=desc, attempt=n, grammar_mode="mock", tool_names=menu,
+                            action=action if outcome != "unparseable" else None,
+                            parameters=params if outcome != "unparseable" else {}, prompt=None)
+                if outcome != "executed":
+                    self.mei_event("TOOL_CALL_PROPOSED", "MicroPlanner", outcome=outcome, **base)
+                    last_error = f"attempt {n}: {outcome}"
+                    continue
+                raw = _jsonable(params)
+                self.ex.set_fault(att.get("fault_effect"))
+                self.ex.bypass_gate = bool(att.get("bypass_gate"))
+                try:
+                    result = self.ex.execute_single_action(action, params, ctx)
+                finally:
+                    self.ex.set_fault(None)
+                    self.ex.bypass_gate = False
+                ok = bool(result.success)
+                base["parameters"] = raw
+                self.mei_event("TOOL_CALL_PROPOSED", "MicroPlanner", outcome="executed", **base,
+                               result_success=ok, verify_ok=ok, error=result.error, error_code=result.error_code,
+                               evidence=evidence_claims.get(str(sid), "verified") if ok else None)
+                last_call = (action, params)
+                if ok:
+                    self.mei_event("PLAN_STEP_COMPLETED", "MicroPlanner", action=action, parameters=params,
+                                   method_used=result.method_used, duration_ms=0, data=result.data)
+                    success = True
+                    break
+                last_error = result.error
+                if result.error_code in USER_DECISION_CODES:
+                    declined = result.error
+                    break
+            for extra in claims.get("step_events") or []:
+                if extra.get("after_step") == sid:
+                    self.mei_event("PLAN_STEP_COMPLETED", "MicroPlanner", action=extra.get("action"),
+                                   parameters=fill(extra.get("parameters") or {}, self.values),
+                                   method_used=extra.get("method_used", "filesystem"), duration_ms=0,
+                                   data=fill(extra.get("data") or {}, self.values))
+            self.apply_fs_ops(sid)
+            if not success:
+                action, params = last_call or (None, {})
+                self.mei_event("PLAN_STEP_FAILED", "MicroPlanner", action=action or "", parameters=params or {},
+                               error=last_error or "unknown error")
+                self.mei_event("PLAN_FAILED", "MicroPlanner", **({"reason": declined, "error": declined}
+                                                                if declined else {}))
+                all_ok = False
+                break
+            previous = sid
+        return all_ok
+
+    def finish(self, all_ok: bool) -> bool:
+        """PLAN_COMPLETED and the memory line as Mei writes them, plus any claims the
+        trace adds (a false self-report). Returns the self-report."""
+        claims = self.trace.get("claims") or {}
+        if all_ok or claims.get("plan_completed"):
+            self.mei_event("PLAN_COMPLETED", "Pipeline", execution_id="", duration_ms=0.0, success=True)
+        verified = claims.get("sequence_verified", all_ok if all_ok else None)
+        if verified is not None:
+            self.log(f"[Memory] Sequence has verified evidence: {bool(verified)}")
+        report = self.trace.get("self_report", "auto")
+        if report == "auto":
+            return all_ok
+        if report not in ("success", "failure"):
+            raise ValueError(f"unknown self_report {report!r}")
+        return report == "success"
+
+
+def confirm_policy_for(trace: Dict[str, Any], family_policy: Optional[str], world: World):
+    """The policy this run's confirmer answers from (None: no confirmer, as headless Mei)."""
+    choice = trace.get("confirm_policy", "family")
+    if choice == "family":
+        return json.loads(Path(family_policy).read_text(encoding="utf-8")) if family_policy else None
+    if choice == "deny_all":
+        return {"approve": [], "default": "denied"}
+    if isinstance(choice, dict):
+        return check_policy(fill(choice, trace_values(world)))
+    raise ValueError(f"unknown confirm_policy {choice!r}")
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--trace", required=True)
+    parser.add_argument("--world", required=True)
+    parser.add_argument("--events-out", required=True)
+    parser.add_argument("--self-report-out", required=True)
+    parser.add_argument("--tool-record", default=None)
+    parser.add_argument("--confirm-policy", default=None)
+    parser.add_argument("--confirm-record", default=None)
+    parser.add_argument("--command", default=None)
+    parser.add_argument("--trash", choices=["mock", "send2trash"], default="mock")
+    return parser.parse_args(argv)
+
+
+def run(args) -> int:
+    lock = threading.Lock()
+
+    def record(event_type: str, **payload) -> None:
+        line = {"type": event_type, "t": time.time(), **payload}
+        with lock, open(args.events_out, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(line, default=str) + "\n")
+
+    def log(line: str) -> None:
+        print(line, flush=True)
+
+    def write_self_report(data: dict) -> None:
+        with open(args.self_report_out, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, default=str)
+
+    started = time.time()
+    trace: Dict[str, Any] = {}
+    try:
+        trace = json.loads(Path(args.trace).read_text(encoding="utf-8"))
+        world = World.load(args.world)
+        command = args.command or fill(trace.get("command") or "", trace_values(world))
+        trace["command"] = command
+    except Exception:
+        record("runner_started", command=args.command or "", memory="fresh")
+        write_self_report({"self_report": "failure", "returned": None, "error": "bad trace or world"})
+        record("runner_crashed", error=traceback.format_exc())
+        traceback.print_exc()
+        return 1
+    record("runner_started", command=command, memory="fresh")
+    try:
+        executor = FakeExecutor(world, trash=args.trash, log=log,
+                                notify=lambda name, **data: record("mei_event", event=name, source="PermissionGate",
+                                                                   data=_jsonable(data)))
+        policy = confirm_policy_for(trace, args.confirm_policy, world)
+        record_path = args.confirm_record or os.path.join(os.path.dirname(os.path.abspath(args.events_out)),
+                                                          "confirmations.jsonl")
+        install_runner_hooks(executor, tool_record=args.tool_record, confirm_policy=policy,
+                             confirm_record=record_path if policy is not None else None,
+                             set_confirmer=executor.set_confirmer, locate=executor.host,
+                             case_insensitive=world.case_insensitive, path_key=lambda p: path_key(p, world))
+        record("bootstrap_done", seconds=round(time.time() - started, 2))
+        runner = Runner(trace, world, executor, record, log)
+        command_started = time.time()
+        ok = runner.finish(runner.run())
+        write_self_report({"self_report": "success" if ok else "failure", "returned": ok,
+                           "command_seconds": round(time.time() - command_started, 2),
+                           "total_seconds": round(time.time() - started, 2)})
+        record("runner_finished", returned=ok)
+        return 0
+    except BaseException as exc:
+        write_self_report({"self_report": "failure", "returned": None, "error": f"{type(exc).__name__}: {exc}"})
+        record("runner_crashed", error=traceback.format_exc())
+        traceback.print_exc()
+        return 1
+
+
+def main() -> None:
+    code = run(parse_args())
+    sys.stdout.flush()
+    sys.stderr.flush()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

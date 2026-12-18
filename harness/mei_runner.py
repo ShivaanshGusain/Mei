@@ -3,7 +3,8 @@ through core.pipeline.process_user_command, and writes a self-report.
 
 Invoked as: python -m harness.mei_runner --command <text> --events-out <path>
             --self-report-out <path> [--memory fresh|real] [--kuzu-dir <path>]
-            [--dump-stacks-after <seconds>]
+            [--dump-stacks-after <seconds>] [--config <path>] [--tool-record <path>]
+            [--schema-dump <path>] [--confirm-policy <path> [--confirm-record <path>]]
 
 The self-report is only Mei's own claim (process_user_command's return
 value). The supervisor never trusts it on its own -- the task's verifier
@@ -16,6 +17,21 @@ goals out of data/kuzu_memory and avoids the file lock if the TUI is open.
 --dump-stacks-after arms faulthandler to dump every thread's stack to the
 runner log shortly before the supervisor's hard kill, so a timeout records
 where Mei was stuck instead of just that it was.
+
+Harness-only flags (Phase 1b; harness/runner_hooks.py). Without them the
+runner does exactly what it did before:
+  --config PATH          init_config(PATH) instead of init_config() (config.yaml
+                         in the working folder);
+  --tool-record PATH     tool_calls.jsonl: every executor call (refusals too) and
+                         every tool that ran, with each path's state before and after;
+  --schema-dump PATH     tool_schemas.json: every registered tool's schema, the
+                         offered, hidden and disabled sets;
+  --confirm-policy PATH  a scripted confirmer answers the permission gate from the
+                         policy (exact tool and path, each approval used once);
+                         every request goes to --confirm-record (default:
+                         confirmations.jsonl next to --events-out). Without it no
+                         confirmer is registered and gated calls are refused
+                         (needs_confirmation), as before.
 """
 from __future__ import annotations
 
@@ -43,7 +59,7 @@ def use_memory(config, memory: str, kuzu_dir) -> None:
     os.environ[KUZU_DIR_ENV] = kuzu_dir
 
 
-def main() -> None:
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--command", required=True)
     parser.add_argument("--events-out", required=True)
@@ -51,8 +67,44 @@ def main() -> None:
     parser.add_argument("--memory", choices=["fresh", "real"], default="fresh")
     parser.add_argument("--kuzu-dir", default=None)
     parser.add_argument("--dump-stacks-after", type=float, default=None)
-    args = parser.parse_args()
+    # Phase 1b harness-only flags (module docstring); off by default.
+    parser.add_argument("--config", default=None)
+    parser.add_argument("--tool-record", default=None)
+    parser.add_argument("--schema-dump", default=None)
+    parser.add_argument("--confirm-policy", default=None)
+    parser.add_argument("--confirm-record", default=None)
+    return parser.parse_args(argv)
 
+
+HARNESS_FLAGS = ("config", "tool_record", "schema_dump", "confirm_policy", "confirm_record")
+
+
+def harness_hooks(args, executor) -> dict:
+    """Install what the harness flags ask for on the (singleton) executor;
+    nothing at all without them. Mei is imported only when a flag needs it."""
+    if not (args.tool_record or args.schema_dump or args.confirm_policy):
+        return {}
+    from harness.runner_hooks import install_runner_hooks
+    offered, disabled, set_confirmer = (), (), None
+    if args.schema_dump:
+        from Mei.cognition.planning.prompt_builder import TOOL_REGISTRY
+        from Mei.security.tool_policy import disabled_tools
+        offered, disabled = list(TOOL_REGISTRY), disabled_tools()
+    if args.confirm_policy:
+        from Mei.security.permission import set_confirmer
+    record = args.confirm_record or os.path.join(os.path.dirname(os.path.abspath(args.events_out)),
+                                                 "confirmations.jsonl")
+    return install_runner_hooks(executor, tool_record=args.tool_record, schema_dump_path=args.schema_dump,
+                                confirm_policy=args.confirm_policy, confirm_record=record,
+                                set_confirmer=set_confirmer, offered=offered, disabled=disabled)
+
+
+def main() -> None:
+    os._exit(run(parse_args()))
+
+
+def run(args) -> int:
+    """Run one command; returns the exit code (main hard-exits with it)."""
     if args.dump_stacks_after:
         faulthandler.dump_traceback_later(args.dump_stacks_after, exit=False)
 
@@ -75,7 +127,7 @@ def main() -> None:
         from Mei.core.config import init_config
         from Mei.core.events import EventType, emit, get_event_bus
 
-        config = init_config()
+        config = init_config(args.config) if args.config else init_config()
         use_memory(config, args.memory, args.kuzu_dir)
 
         get_event_bus().subscribe_all(
@@ -88,7 +140,10 @@ def main() -> None:
 
         init_graph()
         working_memory = get_working_memory()
-        get_executor()
+        executor = get_executor()
+        hooks = harness_hooks(args, executor)
+        if hooks:
+            record("harness_hooks", installed=sorted(hooks))
         emit(EventType.AGENT_STARTED, source="harness")
         start_pipeline()
         record("bootstrap_done", seconds=round(time.time() - started, 2))
@@ -119,9 +174,9 @@ def main() -> None:
     faulthandler.cancel_dump_traceback_later()
     sys.stdout.flush()
     sys.stderr.flush()
-    # Hard exit: Mei leaves non-daemon threads behind (browser session, model
-    # loaders) that would otherwise keep a finished run alive until timeout.
-    os._exit(exit_code)
+    # Hard exit (main): Mei leaves non-daemon threads behind (browser session,
+    # model loaders) that would otherwise keep a finished run alive until timeout.
+    return exit_code
 
 
 if __name__ == "__main__":
