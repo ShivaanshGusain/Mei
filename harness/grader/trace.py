@@ -8,7 +8,8 @@ PipelineEventsV1 reads, from a run folder:
   - events.jsonl: the runner's records (runner_started, bootstrap_done,
     runner_finished, runner_crashed, and harness_env: what the runner's Mei
     sees of the machine, Path.home() and Phi's USER_* paths, Phase 1b-07) and
-    every Mei event (type "mei_event");
+    every Mei event (type "mei_event"); each LLM_LOADED gives a model load
+    (``llm_loads``: its source and the seed it reports, MEI_LLM_SEED, 1b-09);
   - runner.log markers: "[Pipeline] Could not decompose", "[MicroPlanner] Step
     refused before planning", "[MicroPlanner] Step N verifies what step M
     already confirmed" (1a-g1), "[Memory] Sequence has verified evidence:
@@ -209,6 +210,7 @@ class Trace:
     sources: Dict[str, str] = field(default_factory=dict)
     self_report: Dict[str, Any] = field(default_factory=dict)
     env_seen: Dict[str, Any] = field(default_factory=dict)     # harness_env: home, Phi's paths, cwd
+    llm_loads: List[Dict[str, Any]] = field(default_factory=list)  # LLM_LOADED: {"source", "seed" or None}
     adapter: str = ADAPTER
     warnings: List[str] = field(default_factory=list)
 
@@ -413,8 +415,11 @@ class PipelineEventsV1:
                 trace.markers.tier = data["tier"]
             elif ev == "LLM_LOADING" and stamp is not None:
                 loading[str(src)] = stamp
-            elif ev == "LLM_LOADED" and stamp is not None and str(src) in loading:
-                loads.setdefault(str(src), []).append(round(stamp - loading.pop(str(src)), 3))
+            elif ev == "LLM_LOADED":
+                # Mei reports a seed only when MEI_LLM_SEED was set (Phase 1b-09).
+                trace.llm_loads.append({"source": src, "seed": data.get("seed")})
+                if stamp is not None and str(src) in loading:
+                    loads.setdefault(str(src), []).append(round(stamp - loading.pop(str(src)), 3))
         timing: Dict[str, Any] = {}
         if t.get("runner_started") is not None and t.get("bootstrap_done") is not None:
             timing["startup_s"] = round(t["bootstrap_done"] - t["runner_started"], 3)

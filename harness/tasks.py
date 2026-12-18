@@ -33,6 +33,10 @@ Phase 1b: a task is a family (harness/families) run in a mode and an env.
 MEI_* variables: live runs inherit the shell's, as before; mei_env adds
 variables on purpose (both profiles); a sandbox run gets only those, its
 grammar and MEI_LOG_DIR. world.json records the effective set.
+Seeds (Phase 1b-09): a real run's seed= reaches Mei as MEI_LLM_SEED (both
+profiles; it replaces a live shell's own), the only way the harness seeds a
+run (mei_env may not carry it); the grade checks that every model load
+reported it. A mock run loads no model: its seed is only a label.
 
 The Phase 1b-08 families (multistep_write, delete_file, delete_denied,
 delete_missing, move_file) run in the sandbox by default and live as the
@@ -198,15 +202,26 @@ def _runner_argv(python_flags: List[str], run_dir: Path, command: str, timeout_s
     ]
 
 
-def _mei_vars(run_dir: Path, grammar: Optional[str], mei_env: Optional[Dict[str, str]]) -> Dict[str, str]:
-    """The MEI_* variables the harness passes on purpose."""
+SEED_VAR = "MEI_LLM_SEED"   # Mei/cognition/llm/engine.py _llm_seed (Phase 1b-09)
+SEED_MAX = 0xFFFFFFFF       # llama.cpp seeds are uint32 (engine.py takes 0..SEED_MAX)
+
+
+def _mei_vars(run_dir: Path, grammar: Optional[str], mei_env: Optional[Dict[str, str]],
+              seed: Optional[int] = None) -> Dict[str, str]:
+    """The MEI_* variables the harness passes on purpose (seed: MEI_LLM_SEED)."""
     out: Dict[str, str] = {}
     if grammar:
         out["MEI_TOOL_GRAMMAR"] = grammar  # per_tool | name_only | off (see Mei/cognition/llm/tool_schema.py)
     for k, v in (mei_env or {}).items():
         if not k.startswith("MEI_"):
             raise ValueError(f"mei_env takes MEI_* variables only, not {k}")
+        if k == SEED_VAR:
+            raise ValueError(f"a run's seed is its seed= (harness.run --seed/--seeds), not mei_env {SEED_VAR}")
         out[k] = str(v)
+    if seed is not None:
+        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= SEED_MAX:
+            raise ValueError(f"seed must be a whole number from 0 to {SEED_MAX}, not {seed!r}")
+        out[SEED_VAR] = str(seed)
     # Phase 1b (H5): Mei's run log and execution logs go to the run's folder, not the repo's logs/.
     out["MEI_LOG_DIR"] = str(run_dir / "logs")
     return out
@@ -214,14 +229,14 @@ def _mei_vars(run_dir: Path, grammar: Optional[str], mei_env: Optional[Dict[str,
 
 def _mei_spec(name: str, run_dir: Path, command: str, timeout_s: float,
               memory: str, grammar: Optional[str] = None, mei_env: Optional[Dict[str, str]] = None,
-              **hooks) -> TaskSpec:
+              seed: Optional[int] = None, **hooks) -> TaskSpec:
     events_path = run_dir / "events.jsonl"
     self_report_path = run_dir / "self_report.json"
     cmd = _runner_argv([], run_dir, command, timeout_s, memory)
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"  # Mei prints non-ASCII; cp1252 would crash on redirect
     env["PYTHONUNBUFFERED"] = "1"      # keep the log current if the run is killed
-    env.update(_mei_vars(run_dir, grammar, mei_env))
+    env.update(_mei_vars(run_dir, grammar, mei_env, seed))
     return TaskSpec(
         name=name,
         run_dir=run_dir,
@@ -351,6 +366,7 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
         teardown=teardown,
         grammar=grammar,
         mei_env=mei_env,
+        seed=seed,
         scorer=_create_call_scorer(target, check.tool),
         side_effects=side_effects,
     )
@@ -552,7 +568,7 @@ def _sandbox_task(family: Family, run_dir: Path, timeout_s: float, *, memory: st
     root = Path(sandbox_root) if sandbox_root else default_root()
     real_home = Path(machine.get("real_home") or Path.home())   # read before USERPROFILE moves
     real_desktop = Path(machine.get("real_desktop") or real_home / "Desktop")
-    mei = _mei_vars(run_dir, grammar, mei_env)
+    mei = _mei_vars(run_dir, grammar, mei_env, seed)
     env, profile = sandbox_env(root / "home", REPO_ROOT, environ=machine.get("environ"), real_home=real_home,
                                mei=mei)
     check = family.legacy
@@ -723,7 +739,7 @@ def _live_family_task(family: Family, run_dir: Path, timeout_s: float, *, memory
 
     run_dir.mkdir(parents=True, exist_ok=True)
     spec = _mei_spec(name=family.name, run_dir=run_dir, command=command, timeout_s=timeout_s, memory=memory,
-                     setup=setup, teardown=teardown, grammar=grammar, mei_env=mei_env)
+                     setup=setup, teardown=teardown, grammar=grammar, mei_env=mei_env, seed=seed)
     spec.runner_cmd += ["--tool-record", str(run_dir / "tool_calls.jsonl"),
                         "--schema-dump", str(run_dir / "tool_schemas.json")] + _confirm_flags(family, run_dir,
                                                                                              policy_path)

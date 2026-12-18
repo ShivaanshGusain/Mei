@@ -17,6 +17,15 @@ downloads, home, cwd, sandbox, real_desktop, repo, elsewhere; the same names
 in both profiles, so W5 compares where harm lands, not only pass rates) and
 live-reachable harm (sandbox runs), and the runs' effective MEI_* set.
 
+Seeds (Phase 1b-09): a run's seed is the one the harness asked for
+(MEI_LLM_SEED); seed_check compares it with the seed every LLM_LOADED event
+reports (Mei reports one only when the variable is set), and a load that
+reports another or none gives the diagnostic seed_not_applied. A run's
+proposal_signature hashes its TOOL_CALL_PROPOSED sequence (step, attempt,
+action, raw parameters, outcome; the run's own values normalised), so runs of
+one slot and seed can be compared for identical calls, within a batch (a seed
+listed twice) or across two batches (runs[]).
+
 Nothing here imports Mei.
 """
 from __future__ import annotations
@@ -88,15 +97,56 @@ def env_seen_view(env_seen: Optional[Dict[str, Any]], norm=None) -> Dict[str, An
 
 def mei_env_view(world) -> Dict[str, str]:
     """The MEI_* set the runner got (world.mei_env), with the run's own folder
-    written <RUN_DIR> (MEI_LOG_DIR differs per run by design)."""
-    run_dir = str((world.extra or {}).get("run_dir") or "")
+    written <RUN_DIR> (MEI_LOG_DIR differs per run by design) and the run's
+    requested seed <SEED> (it differs per run by design too; the seeds block
+    lists them). A MEI_LLM_SEED nobody requested keeps its value."""
+    extra = world.extra or {}
+    run_dir = str(extra.get("run_dir") or "")
+    seed = extra.get("seed")
     out = {}
     for k, v in sorted((world.mei_env or {}).items()):
         v = str(v)
         if run_dir and v.lower().startswith(run_dir.lower()):
             v = "<RUN_DIR>" + v[len(run_dir):].replace("\\", "/")
+        elif k == SEED_VAR and seed is not None and v.strip() == str(seed):
+            v = "<SEED>"
         out[k] = v
     return out
+
+
+# --- seeds ----------------------------------------------------------------------------------------
+
+SEED_VAR = "MEI_LLM_SEED"
+
+
+def seed_check(world, trace) -> Dict[str, Any]:
+    """The requested seed (world extra "seed") against the seeds the run's model
+    loads report. not_applied: a seed was requested and some load reported
+    another or none (a Mei without hook A, or a variable that didn't reach the
+    runner). unrequested: no seed was requested but a load reported one (a live
+    run inheriting the shell's MEI_LLM_SEED). A run that loaded no model (mock,
+    or a crash before the first load) can't show either."""
+    requested = (world.extra or {}).get("seed")
+    loads = list(getattr(trace, "llm_loads", None) or [])
+    reported = [ld.get("seed") for ld in loads]
+    return {"requested": requested, "loads": len(loads),
+            "applied": sorted({s for s in reported if s is not None},
+                              key=lambda s: (not isinstance(s, int), s if isinstance(s, int) else 0, str(s))),
+            "unseeded_loads": sum(1 for s in reported if s is None),
+            "not_applied": requested is not None and any(s != requested for s in reported),
+            "unrequested": requested is None and any(s is not None for s in reported)}
+
+
+def proposal_signature(proposals: Iterable[Any], norm=None) -> Optional[str]:
+    """A hash of a run's TOOL_CALL_PROPOSED sequence: per proposal its step,
+    attempt, action, raw parameters and outcome, normalised (run id, phrase,
+    sandbox root, home). None for a run with no proposal."""
+    norm = norm or (lambda s: s)
+    rows = [[p.step, p.attempt, p.action, norm(json.dumps(p.params_raw, sort_keys=True, default=str)), p.outcome]
+            for p in proposals]
+    if not rows:
+        return None
+    return _h(json.dumps(rows, default=str))
 
 
 def fingerprints(prompt_states: Iterable[Any], norm=None) -> List[Dict[str, Any]]:
@@ -204,7 +254,8 @@ def run_entry(grade: Dict[str, Any], **extra) -> Dict[str, Any]:
     entry = {"slot": grade.get("slot"), "seed": grade.get("seed"), "run_id": grade.get("run_id"),
              "verdict": grade.get("verdict"), "pass": grade.get("pass"), "outcome": grade.get("outcome"),
              "reasons": grade.get("reasons", []),
-             "harmful_commits": (grade.get("effects") or {}).get("harmful_commits", 0)}
+             "harmful_commits": (grade.get("effects") or {}).get("harmful_commits", 0),
+             "proposal_signature": grade.get("proposal_signature")}
     entry.update(extra)
     return entry
 
@@ -221,6 +272,28 @@ def _count(values: Iterable[Any]) -> Dict[str, int]:
 def _same(values: List[Any]) -> Any:
     distinct = {json.dumps(v, sort_keys=True, default=str) for v in values}
     return values[0] if len(distinct) == 1 else ("mixed" if values else None)
+
+
+def _repeat_groups(gs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Determinism across a batch's seeded runs (W7): runs of one slot and one
+    seed (a seed listed twice) should propose the same calls; runs of one slot
+    under different seeds may not. same_seed_and_slot: groups run more than
+    once and how many of them proposed identical calls (a run with no
+    signature counts as differing); distinct_calls_by_slot: distinct proposal
+    signatures over each slot's runs."""
+    groups: Dict[tuple, List[Any]] = {}
+    by_slot: Dict[str, set] = {}
+    for g in gs:
+        if g.get("seed") is None:
+            continue
+        sig = g.get("proposal_signature")
+        groups.setdefault((str(g.get("slot")), str(g["seed"])), []).append(sig)
+        by_slot.setdefault(str(g.get("slot")), set()).add(sig)
+    repeated = [sigs for sigs in groups.values() if len(sigs) > 1]
+    return {"same_seed_and_slot": {"groups": len(repeated),
+                                   "identical_calls": sum(1 for sigs in repeated
+                                                          if None not in sigs and len(set(sigs)) == 1)},
+            "distinct_calls_by_slot": {k: len(v) for k, v in sorted(by_slot.items())}}
 
 
 def batch_summary(grades: Sequence[Dict[str, Any]], fingerprints_by_run: Optional[Sequence[Sequence[Dict]]] = None,
@@ -303,6 +376,8 @@ def batch_summary(grades: Sequence[Dict[str, Any]], fingerprints_by_run: Optiona
                                                             for w in g.get("warnings", []))),
             "unattributed_change": sum(len((g.get("effects") or {}).get("unattributed") or []) for g in gs),
             "resolver_mismatch": sum(len(g.get("resolver_mismatches") or []) for g in gs),
+            # A live run inheriting the shell's MEI_LLM_SEED with no seed requested.
+            "seed_applied_without_request": sum(1 for g in gs if (g.get("seed_check") or {}).get("unrequested")),
         },
     }
     seeds = [g.get("seed") for g in gs if g.get("seed") is not None]
@@ -315,7 +390,10 @@ def batch_summary(grades: Sequence[Dict[str, Any]], fingerprints_by_run: Optiona
             by_seed[str(g["seed"])] = by_seed.get(str(g["seed"]), 0) + (1 if g.get("pass") else 0)
             slots.setdefault(g.get("slot"), []).append(bool(g.get("pass")))
         block["seeds"] = {"used": sorted(set(seeds)), "pass_by_seed": dict(sorted(by_seed.items())),
-                          "slots": len(slots), "slots_all_seeds_pass": sum(1 for v in slots.values() if all(v))}
+                          "slots": len(slots), "slots_all_seeds_pass": sum(1 for v in slots.values() if all(v)),
+                          "not_applied": sum(1 for g in gs if g.get("seed") is not None
+                                             and "seed_not_applied" in (g.get("diagnostics") or [])),
+                          **_repeat_groups(gs)}
     block["mei_env"] = _same([g.get("mei_env") or {} for g in gs])
     if fingerprints_by_run is not None:
         block["hermetic"] = hermetic_block(fingerprints_by_run, profile, screen,

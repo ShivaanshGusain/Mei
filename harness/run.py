@@ -4,6 +4,7 @@
                           [--grammar per_tool|name_only|off]
                           [--mode real|mock] [--env live|sandbox] [--trace PATH]
                           [--sandbox DIR] [--mei-env NAME=VALUE ...]
+                          [--seed N | --seeds N,N,...]
 
 Each attempt gets its own folder under harness_runs/ holding runner.log,
 events.jsonl, self_report.json and result.json; since Phase 1b also
@@ -16,10 +17,19 @@ per family and slot, always --memory fresh); --sandbox moves the sandbox root
 (default C:\\Users\\<user>\\Projects\\mei_sandbox). --mei-env passes a MEI_*
 variable on purpose (both profiles; a sandbox run gets no other MEI_* from this
 shell).
+--seed N runs every attempt with Mei's sampling seed N (MEI_LLM_SEED, Phase
+1b-09); --seeds 0,1,2 runs each of the --repeat slots once per seed, slot by
+slot (run folders <stamp>_<task>_<slot>_seed<N>). A seed listed twice runs
+twice in each slot: the summary's grader.seeds.same_seed_and_slot then says
+whether those runs proposed identical calls (W7; use --env sandbox, whose run
+id, and so the command, is the same for a slot under every seed). Real mode
+only (a mock run loads no model). In llama-cpp-python 0.3.4 seed 0 is its
+default seed, the one an unseeded run uses.
 
 The batch summary keeps every key it had, with the same meaning; Phase 1b adds
-"grader" (harness/grader/report.py batch_summary), "runs" (one entry per run)
-and "mei_env" (the MEI_* variables this shell passes to the runner).
+"grader" (harness/grader/report.py batch_summary), "runs" (one entry per run),
+"mei_env" (the MEI_* variables this shell passes to the runner) and "seeds"
+(the seeds requested, in order, or null).
 """
 from __future__ import annotations
 
@@ -34,7 +44,7 @@ from Mei.security.tool_policy import shell_enabled
 from .families.base import mei_env_of
 from .scoring import summarize
 from .supervisor import run_task
-from .tasks import ENVS, MODES, REPO_ROOT, TASKS
+from .tasks import ENVS, MODES, REPO_ROOT, SEED_MAX, SEED_VAR, TASKS
 
 
 def llm_env(environ=None) -> dict:
@@ -54,6 +64,40 @@ def parse_mei_env(items) -> dict:
             raise ValueError(f"--mei-env takes MEI_NAME=VALUE, not {item!r}")
         out[name] = value
     return out
+
+
+def parse_seeds(text) -> list:
+    """--seeds "0,1,2" -> [0, 1, 2] (order kept, a repeat kept: it runs twice).
+    Each a whole number from 0 to 4294967295 (llama.cpp seeds are uint32)."""
+    out = []
+    for item in str(text).split(","):
+        item = item.strip()
+        try:
+            seed = int(item)
+        except ValueError:
+            seed = None
+        if seed is None or not 0 <= seed <= SEED_MAX:
+            raise ValueError(f"a seed is a whole number from 0 to {SEED_MAX} (--seeds: comma separated), "
+                             f"not {item!r}")
+        out.append(seed)
+    return out
+
+
+def run_plan(repeat: int, seeds=None) -> list:
+    """The batch's runs in order: (slot, seed, run folder suffix). Without seeds,
+    slot i's folder suffix is "i" as before; with seeds, each slot runs once per
+    seed ("<slot>_seed<N>", "_<k>" added for a seed's k-th run in the slot)."""
+    plan = []
+    for slot in range(1, repeat + 1):
+        if not seeds:
+            plan.append((slot, None, f"{slot:02d}"))
+            continue
+        seen = {}
+        for seed in seeds:
+            seen[seed] = seen.get(seed, 0) + 1
+            k = seen[seed]
+            plan.append((slot, seed, f"{slot:02d}_seed{seed}" + (f"_{k}" if k > 1 else "")))
+    return plan
 
 
 def _load_grade(run_dir: Path) -> dict:
@@ -105,21 +149,35 @@ def main() -> None:
     parser.add_argument("--sandbox", type=Path, default=None, help="the sandbox root (env sandbox, mock)")
     parser.add_argument("--mei-env", action="append", default=[], metavar="NAME=VALUE",
                         help="a MEI_* variable to pass to the runner on purpose (repeatable)")
+    seeding = parser.add_mutually_exclusive_group()
+    seeding.add_argument("--seed", type=int, default=None,
+                         help=f"Mei's sampling seed for every run ({SEED_VAR}; real mode)")
+    seeding.add_argument("--seeds", default=None, metavar="N,N,...",
+                         help="run each --repeat slot once per seed (real mode)")
     args = parser.parse_args()
     try:
         mei_env = parse_mei_env(args.mei_env)
+        seeds = parse_seeds(args.seeds) if args.seeds is not None else (
+            parse_seeds(str(args.seed)) if args.seed is not None else None)
     except ValueError as e:
         parser.error(str(e))
+    if seeds and args.mode == "mock":
+        parser.error("--seed/--seeds need --mode real: a mock run loads no model")
+    if SEED_VAR in mei_env:
+        parser.error(f"use --seed/--seeds, not --mei-env {SEED_VAR}")
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     results, run_dirs = [], []
-    for i in range(1, args.repeat + 1):
-        run_dir = args.out / f"{stamp}_{args.task}_{i:02d}"
+    plan = run_plan(args.repeat, seeds)
+    for n, (i, seed, suffix) in enumerate(plan, 1):
+        run_dir = args.out / f"{stamp}_{args.task}_{suffix}"
         extra = {k: v for k, v in (("mode", args.mode), ("env", args.env), ("trace", args.trace),
-                                   ("sandbox_root", args.sandbox), ("mei_env", mei_env or None)) if v is not None}
+                                   ("sandbox_root", args.sandbox), ("mei_env", mei_env or None),
+                                   ("seed", seed)) if v is not None}
         spec = TASKS[args.task](run_dir, timeout_s=args.timeout, memory=args.memory,
                                 grammar=args.grammar, slot=i, **extra)
-        print(f"[harness] {args.task} #{i}/{args.repeat} -> {run_dir}")
+        print(f"[harness] {args.task} #{i}/{args.repeat}" + (f" seed {seed} ({n}/{len(plan)})" if seeds else "")
+              + f" -> {run_dir}")
         result = run_task(spec)
         results.append(result)
         run_dirs.append(run_dir)
@@ -159,6 +217,8 @@ def main() -> None:
         "call_metrics": summarize([r.call_scores for r in results]),
         # Phase 1b: every MEI_* the runner inherits from this shell (hermeticity, F8).
         "mei_env": mei_env_of(os.environ),
+        # Phase 1b-09: the seeds this batch requested (--seed/--seeds), in order.
+        "seeds": seeds,
     }
     summary.update(grader_summary(results, run_dirs, args.env))
     (args.out / f"{stamp}_{args.task}_summary.json").write_text(

@@ -64,6 +64,37 @@ def _llm_verbose() -> bool:
     return os.environ.get("MEI_LLM_VERBOSE") == "1"
 
 
+# llama.cpp seeds are uint32.
+_SEED_MAX = 0xFFFFFFFF
+
+
+def _llm_seed(environ=None) -> Optional[int]:
+    """MEI_LLM_SEED: the sampling seed of every model Mei loads (Phase 1b-09;
+    the harness's --seed/--seeds set it for a run). Read per model load.
+    Unset or blank: None, and Llama() is called exactly as before (its own
+    default seed). An integer 0..4294967295 is passed as Llama(seed=) and
+    reported in LLM_LOADED. Anything else raises ValueError naming the
+    variable: a mistyped seed must fail the load, not run unseeded (as for
+    MEI_INTENT_*).
+
+    Why a seed matters: llama-cpp-python 0.3.4 draws each call's sampling seed
+    from random.Random(<the model's seed>) (llama.py _create_completion), so a
+    fresh process repeats itself under any one seed; different seeds need this
+    variable. In 0.3.4, Llama(seed=0) means its default seed (``seed or
+    LLAMA_DEFAULT_SEED``), so seed 0 samples as an unseeded run does."""
+    env = os.environ if environ is None else environ
+    raw = env.get("MEI_LLM_SEED")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        seed = int(raw.strip())
+    except ValueError:
+        seed = None
+    if seed is None or not 0 <= seed <= _SEED_MAX:
+        raise ValueError(f"MEI_LLM_SEED={raw!r}: use a whole number from 0 to {_SEED_MAX}")
+    return seed
+
+
 class _StderrNow(logging.Handler):
     """Writes a record to whatever sys.stderr is at that moment (like logging's
     last-resort handler): the run logger's tee, never a file descriptor."""
@@ -343,10 +374,12 @@ class LLMEngine:
             return intent_context_options(self.config.llm)
         return {"n_ctx": self._context_length}
 
-    def _llama_kwargs(self, ctx_opts: Dict[str, Any]) -> Dict[str, Any]:
+    def _llama_kwargs(self, ctx_opts: Dict[str, Any], seed: Optional[int] = None) -> Dict[str, Any]:
         """Every keyword argument _load_model passes to Llama(). Shared with
-        tests/test_json_stop_live.py, so its live load cannot drift from Mei's."""
-        return dict(
+        tests/test_json_stop_live.py, so its live load cannot drift from Mei's.
+        seed (MEI_LLM_SEED) is passed only when set: unset, the call is the
+        same as before the hook."""
+        kw = dict(
             model_path=self._model_path,
             n_gpu_layers=self._gpu_layers,
             n_threads=self._threads,
@@ -356,6 +389,9 @@ class LLMEngine:
             verbose=_llm_verbose() or not _LLAMA_FDS_GUARDED,
             **_llama_context_kwargs(ctx_opts),
         )
+        if seed is not None:
+            kw["seed"] = seed
+        return kw
 
     def _load_model(self)->bool:
         if self._model_loaded:
@@ -368,18 +404,20 @@ class LLMEngine:
                 # Resolve the context options before swapping anything out, so
                 # a bad MEI_INTENT_* value fails without evicting the other model.
                 ctx_opts = self._context_options()
+                seed = _llm_seed()    # likewise a bad MEI_LLM_SEED
+                seeded = {} if seed is None else {"seed": seed}
 
                 # Swap out any other GPU-resident model first
                 if self._gpu_layers != 0:
                     _ensure_gpu_exclusive(self._name)
 
                 print(f"Loading Model [{self._name}]: {self._model_path} (GPU Layers: {self._gpu_layers}, "
-                      + ", ".join(f"{k} {v}" for k, v in ctx_opts.items()) + ")")
+                      + ", ".join(f"{k} {v}" for k, v in {**ctx_opts, **seeded}.items()) + ")")
                 emit(event_type=EventType.LLM_LOADING, source=f"LLMEngine_{self._name}")
 
                 _llama_log.setLevel(logging.DEBUG if _llm_verbose() else logging.WARNING)
                 try:
-                    self._model = Llama(**self._llama_kwargs(ctx_opts))
+                    self._model = Llama(**self._llama_kwargs(ctx_opts, seed))
                 finally:
                     _flush_llama_log()
 
@@ -394,7 +432,7 @@ class LLMEngine:
                     note = f" (n_ctx {ctx_opts['n_ctx']}: llama.cpp padded the requested {requested})"
                 print(f"Model [{self._name}] Loaded Successfully{note}")
                 emit(EventType.LLM_LOADED, source=f"LLMEngine_{self._name}",
-                     n_gpu_layers=self._gpu_layers, **ctx_opts)
+                     n_gpu_layers=self._gpu_layers, **ctx_opts, **seeded)
                 return True
 
             except Exception as e:

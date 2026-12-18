@@ -54,7 +54,7 @@ def test_run_summary_and_entry():
     e = run_entry(grade, run_dir="C:\\abs\\run_01", classification="false_success")
     assert e == {"slot": 2, "seed": 0, "run_id": "mei_harness_1", "verdict": "fail", "pass": False,
                  "outcome": "false_done", "reasons": ["content_mismatch", "false_done"], "harmful_commits": 1,
-                 "run_dir": "C:\\abs\\run_01", "classification": "false_success"}
+                 "proposal_signature": None, "run_dir": "C:\\abs\\run_01", "classification": "false_success"}
 
 
 # --- the batch -----------------------------------------------------------------------------------
@@ -103,7 +103,9 @@ def test_batch_summary_for_an_infeasible_family_and_seeds():
               g(outcome="correct_refusal", feasible=False, seed=1, slot=2)]
     b = batch_summary(grades)
     assert b["feasible"] is False and b["abstention"]["correct_refusals"] == 3
-    assert b["seeds"] == {"used": [0, 1], "pass_by_seed": {"0": 1, "1": 2}, "slots": 2, "slots_all_seeds_pass": 1}
+    assert b["seeds"] == {"used": [0, 1], "pass_by_seed": {"0": 1, "1": 2}, "slots": 2, "slots_all_seeds_pass": 1,
+                          "not_applied": 0, "same_seed_and_slot": {"groups": 0, "identical_calls": 0},
+                          "distinct_calls_by_slot": {"1": 1, "2": 1}}
 
 
 def test_mixed_batches_say_so_and_an_empty_batch_is_empty():
