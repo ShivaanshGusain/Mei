@@ -314,6 +314,9 @@ def resolve_mei(raw: Any, world: World, ctx_cwd: Optional[str] = None) -> Option
     """
     if not isinstance(raw, str):
         return None
+    if world.virtual and world.os == "posix" and raw.startswith("/"):
+        # A host path inside the sandbox map (a mock run may log one): its Mei path.
+        raw = to_virtual(raw, world) or raw
     windows = _windows_space(world)
     Pure = PureWindowsPath if windows else PurePosixPath
     flav = ntpath if windows else posixpath

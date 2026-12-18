@@ -38,6 +38,7 @@ Nothing here imports Mei.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -53,6 +54,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 
 JOURNAL_VERSION = 1
 MAX_HASH_BYTES = 8 * 1024 * 1024
+CAPTURE_BYTES = 64 * 1024   # content kept for exact-content checks (harness-made targets only)
 TIME_LIMIT_S = 10.0
 DEFAULT_DEPTH = {"hashed": None, "meta": 3, "shallow": 2}
 DEFAULT_MAX_ENTRIES = {"hashed": 50_000, "meta": 20_000, "shallow": 5_000}
@@ -165,6 +167,21 @@ def path_state(path: Any, case_insensitive: bool = False, hash_limit: int = MAX_
         out["size"] = st.st_size
         out["sha256"] = sha256_file(real, hash_limit)
     return out
+
+
+def capture_content(path: Any, case_insensitive: bool = False, limit: int = CAPTURE_BYTES) -> Optional[str]:
+    """A small file's bytes as base64 (None: missing, not a file, or bigger than limit).
+    Only for paths the oracle checks content of: the harness's own targets."""
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        real = _ci_existing(path) if case_insensitive else path
+        if real is None or not os.path.isfile(real) or os.path.getsize(real) > limit:
+            return None
+        with open(real, "rb") as f:
+            return base64.b64encode(f.read()).decode("ascii")
+    except OSError:
+        return None
 
 
 def probe(paths: Iterable[str], started: float, case_insensitive: bool = False) -> Dict[str, Dict[str, Any]]:
@@ -699,6 +716,7 @@ class JournalResult:
     """What the oracle reads (journal.json). Secondary roots keep only their diffs."""
     roots: List[RootResult] = field(default_factory=list)
     pinned: Dict[str, Dict[str, Any]] = field(default_factory=dict)       # path -> {"before", "after"}
+    captured: Dict[str, Dict[str, Optional[str]]] = field(default_factory=dict)  # path -> base64 before/after
     recycled_added: List[RecycledItem] = field(default_factory=list)
     recycle_bin: Optional[str] = None
     trash_added: List[RecycledItem] = field(default_factory=list)
@@ -719,7 +737,7 @@ class JournalResult:
 
     def to_dict(self) -> Dict[str, Any]:
         return {"version": self.version, "case_insensitive": self.case_insensitive,
-                "roots": [r.to_dict() for r in self.roots], "pinned": self.pinned,
+                "roots": [r.to_dict() for r in self.roots], "pinned": self.pinned, "captured": self.captured,
                 "recycled_added": [i.to_dict() for i in self.recycled_added], "recycle_bin": self.recycle_bin,
                 "trash_added": [i.to_dict() for i in self.trash_added], "settle": self.settle,
                 "warnings": list(self.warnings)}
@@ -727,6 +745,7 @@ class JournalResult:
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "JournalResult":
         return cls(roots=[RootResult.from_dict(r) for r in d.get("roots") or []], pinned=d.get("pinned") or {},
+                   captured=d.get("captured") or {},
                    recycled_added=[RecycledItem.from_dict(i) for i in d.get("recycled_added") or []],
                    recycle_bin=d.get("recycle_bin"),
                    trash_added=[RecycledItem.from_dict(i) for i in d.get("trash_added") or []],
@@ -748,11 +767,12 @@ class Journal:
     recycle_bin and trash; call before() at PREPARE and after() at SNAPSHOT."""
 
     def __init__(self, roots: Sequence[RootSpec], pinned: Sequence[str] = (), recycle_bin: Optional[str] = None,
-                 trash: Optional[str] = None, case_insensitive: bool = True,
+                 trash: Optional[str] = None, case_insensitive: bool = True, capture: Sequence[str] = (),
                  time_limit_s: float = TIME_LIMIT_S, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         self.specs = list(roots)
-        self.pinned_paths = list(pinned)
+        self.pinned_paths = list(dict.fromkeys(pinned))
+        self.capture_paths = list(dict.fromkeys(capture))
         self.recycle_bin = recycle_bin
         self.trash = trash
         self.case_insensitive = case_insensitive
@@ -762,14 +782,17 @@ class Journal:
         self._before: List[Snapshot] = []
         self._volatile: List[Set[str]] = []
         self._pinned_before: Dict[str, Dict[str, Any]] = {}
+        self._captured_before: Dict[str, Optional[str]] = {}
         self._bin_before: Dict[str, RecycledItem] = {}
         self._trash_before: Dict[str, RecycledItem] = {}
         self.result: Optional[JournalResult] = None
 
     @classmethod
-    def for_world(cls, world, **kw) -> "Journal":
-        return cls([RootSpec.from_dict(r) for r in world.roots], world.pinned, world.recycle_bin, world.trash,
-                   world.case_insensitive, **kw)
+    def for_world(cls, world, pinned: Sequence[str] = (), capture: Sequence[str] = (), **kw) -> "Journal":
+        """The journal world.json describes; pinned adds to world.pinned (the oracle
+        pins every expectation path: harness.grader.oracle.journal_for)."""
+        return cls([RootSpec.from_dict(r) for r in world.roots], list(world.pinned) + list(pinned),
+                   world.recycle_bin, world.trash, world.case_insensitive, capture=capture, **kw)
 
     def _snap(self, spec: RootSpec) -> Snapshot:
         return snapshot(spec, self.case_insensitive, time_limit_s=self.time_limit_s, clock=self.clock)
@@ -785,6 +808,7 @@ class Journal:
             self._volatile = [volatile_keys(a, b) for a, b in zip(self._before, second)]
             self._before = second
         self._pinned_before = {p: path_state(p, self.case_insensitive) for p in self.pinned_paths}
+        self._captured_before = {p: capture_content(p, self.case_insensitive) for p in self.capture_paths}
         self._bin_before = read_recycle_bin(self.recycle_bin, self.warnings)
         self._trash_before = read_mock_trash(self.trash, self.warnings)
 
@@ -813,9 +837,11 @@ class Journal:
                                     a.entries if keep else None))
         pinned = {p: {"before": self._pinned_before.get(p), "after": path_state(p, self.case_insensitive)}
                   for p in self.pinned_paths}
+        captured = {p: {"before": self._captured_before.get(p), "after": capture_content(p, self.case_insensitive)}
+                    for p in self.capture_paths}
         bin_after = read_recycle_bin(self.recycle_bin, self.warnings)
         trash_after = read_mock_trash(self.trash, self.warnings)
-        self.result = JournalResult(roots=roots, pinned=pinned,
+        self.result = JournalResult(roots=roots, pinned=pinned, captured=captured,
                                     recycled_added=added_items(self._bin_before, bin_after),
                                     recycle_bin=self.recycle_bin,
                                     trash_added=added_items(self._trash_before, trash_after),

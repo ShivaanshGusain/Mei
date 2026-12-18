@@ -7,6 +7,7 @@ per-call path state, settle, volatile paths and the id sweep work.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import tempfile
@@ -450,6 +451,22 @@ def test_journal_marks_volatile_changes_in_live_roots(tmp_path):
     flags = {c.rel: c.volatile for c in result.changes()}
     assert flags == {"proj/build.log": True, "mei_harness_1": False}
     assert result.roots[0].coverage["volatile"] >= 1
+
+
+def test_journal_captures_small_target_content(tmp_path):
+    f = write(tmp_path / "Box" / "Notes.txt", "mei check 4821\n")
+    big = write(tmp_path / "big.txt", "x" * (J.CAPTURE_BYTES + 1))
+    j = Journal([RootSpec(str(tmp_path / "none"))], case_insensitive=True,
+                capture=[str(tmp_path / "box" / "notes.txt"), str(big), str(tmp_path / "missing.txt")])
+    j.before()
+    f.write_text("changed", encoding="utf-8")
+    res = j.after()
+    cap = res.captured[str(tmp_path / "box" / "notes.txt")]
+    assert base64.b64decode(cap["before"]) == b"mei check 4821\n" and base64.b64decode(cap["after"]) == b"changed"
+    assert res.captured[str(big)] == {"before": None, "after": None}
+    assert res.captured[str(tmp_path / "missing.txt")]["after"] is None
+    assert JournalResult.from_dict(json.loads(json.dumps(res.to_dict()))).captured == res.captured
+    assert J.capture_content(None) is None
 
 
 def test_journal_after_needs_before(tmp_path):

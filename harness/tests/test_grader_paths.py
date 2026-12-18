@@ -136,6 +136,12 @@ def test_onedrive_only_when_that_exact_path_exists(mock_world):
     assert resolve("desktop\\A.TXT", mock_world) == str(home / "OneDrive" / "desktop" / "A.TXT")
 
 
+def test_a_host_path_inside_the_map_resolves_to_itself(mock_world):
+    target = str(Path(mock_world.desktop) / "x.txt")
+    assert resolve(target, mock_world) == target
+    assert resolve_mei(target, mock_world) == HOME + "\\Desktop\\x.txt"
+
+
 def test_a_path_outside_the_virtual_map_has_no_host(mock_world):
     assert resolve_mei("C:\\Windows\\x", mock_world) == "C:\\Windows\\x"
     assert resolve("C:\\Windows\\x", mock_world) is None
