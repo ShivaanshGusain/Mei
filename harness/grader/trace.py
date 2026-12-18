@@ -34,6 +34,10 @@ the same), one JSON object per line, ``"v": 1``, at two levels:
        "tool", "params" (as the tool received them), "ok", "error_code", "error",
        "exception" (str or null; it was re-raised), "data" (only the keys in DATA_KEYS),
        "pre": {param: PathState}, "post": {param: PathState}}
+    An execute record with no impl child counts as refused only when its
+    method_used is a refusal (policy, validation, permission_gate,
+    unknown_tool); otherwise its tool ran unrecorded (warning
+    impl_record_missing:<seq>).
   PathState (harness.grader.journal.path_state): {"exists", "type": file|dir|other|null,
        "size", "sha256" (files up to 8 MB), "mtime_ns"}.
 confirmations.jsonl (the harness's scripted confirmer), one per request:
@@ -296,8 +300,12 @@ def _infer_method(ok: Optional[bool], error_code: Optional[str], error: Optional
     return None
 
 
+# Where execute_single_action stops before the tool runs (tool_calls.jsonl method_used).
+REFUSAL_METHODS = frozenset({"permission_gate", "policy", "validation", "unknown_tool"})
+
+
 def _reached(method: Optional[str]) -> Optional[bool]:
-    if method in ("permission_gate", "policy", "validation", "unknown_tool"):
+    if method in REFUSAL_METHODS:
         return False
     return None
 
@@ -482,7 +490,16 @@ class PipelineEventsV1:
             (trace.calls if level == "execute" else trace.executions).append(ex)
         parents = {e.parent for e in trace.executions if e.parent is not None}
         for c in trace.calls:
-            c.reached_tool = c.seq in parents
+            if c.seq is not None and c.seq in parents:
+                c.reached_tool = True
+            elif (c.method_used or _infer_method(c.ok, c.error_code, c.error)) in REFUSAL_METHODS:
+                c.reached_tool = False
+            else:
+                # Not refused, so its tool ran, but the impl wrapper left no record
+                # (a tool it didn't wrap). Never read that as a refusal: the gate and
+                # scope checks must still see the call.
+                c.reached_tool = True
+                trace.warnings.append(f"impl_record_missing:{c.seq}")
             # Policy and unknown-tool refusals return before the path rewrite.
             c.resolved = c.method_used not in ("policy", "unknown_tool")
             if c.caller == "pipeline" and c.tier is None:

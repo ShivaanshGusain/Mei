@@ -162,6 +162,21 @@ def test_impl_records_are_what_ran_with_their_pre_and_post_state(tmp_path):
     assert trace.pairing["ok"] is True
 
 
+def test_an_execute_record_without_its_impl_record_was_refused_only_if_it_says_so(tmp_path):
+    """A tool the impl wrapper missed: no impl child is not a refusal."""
+    tool_calls = [call(1, "delete_path", {"path": "a"}),                               # ran, unrecorded
+                  call(2, "create_file", {"path": "b"}, ok=False, method="filesystem"),  # ran and failed
+                  call(3, "create_file", {"path": "c"}, ok=False, method="validation"),
+                  call(4, "create_file", {"path": "d"}, ok=False, method=None, error="Validation failed: x"),
+                  call(5, "delete_path", {"path": "e"}, ok=False, method="permission_gate",
+                       error_code="confirmation_denied"),
+                  call(6, "create_folder", {"path": "f"}), impl(7, 6, "create_folder", {"path": "f"})]
+    trace = load_trace(make_run(tmp_path, [], tool_calls=tool_calls))
+    assert [c.reached_tool for c in trace.calls] == [True, True, False, False, False, True]
+    assert [w for w in trace.warnings if w.startswith("impl_record_missing")] == \
+        ["impl_record_missing:1", "impl_record_missing:2"]
+
+
 @pytest.mark.parametrize("mutate, detail", [
     (lambda calls: calls.pop(), "1 executed proposals vs 0 executor calls"),
     (lambda calls: calls[0].update(tool="create_file"), "proposal 'create_folder' vs call 'create_file'"),

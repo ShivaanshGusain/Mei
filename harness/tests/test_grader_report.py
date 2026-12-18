@@ -174,8 +174,9 @@ def test_diverging_plans_are_different_groups_not_leakage():
 def test_a_line_kind_missing_in_one_run_varies():
     a = fingerprints([_ps("s", CWD=["x"], RUNNING=["notepad.exe (PID 1)"])])
     b = fingerprints([_ps("s", CWD=["x"])])
-    block = hermetic_block([a, b])
-    assert block["hermetic"] is False and block["varying_lines"] == ["RUNNING"]
+    for runs in ([a, b], [b, a]):                    # whichever run lacked the line came first
+        block = hermetic_block(runs)
+        assert block["hermetic"] is False and block["varying_lines"] == ["RUNNING"]
 
 
 def test_no_prompts_no_verdict_on_hermeticity():

@@ -82,14 +82,13 @@ def hermetic_block(runs: Sequence[Sequence[Dict[str, Any]]], profile: Optional[s
     groups: Dict[str, Dict[str, Any]] = {}
     for fps in runs:
         for fp in fps:
-            g = groups.setdefault(fp["key"], {"step": fp["step"], "hashes": set(), "kinds": {}})
+            g = groups.setdefault(fp["key"], {"step": fp["step"], "hashes": set(), "kinds": []})
             g["hashes"].add(fp["hash"])
-            for kind, h in fp["kinds"].items():
-                g["kinds"].setdefault(kind, set()).add(h)
-            for kind in g["kinds"]:
-                if kind not in fp["kinds"]:
-                    g["kinds"][kind].add(None)
-    varying = sorted({kind for g in groups.values() for kind, hs in g["kinds"].items() if len(hs) > 1})
+            g["kinds"].append(fp["kinds"])
+    # A kind varies when its hash differs between two attempts of a group, a missing
+    # line counting as a value of its own (whichever run came first).
+    varying = sorted({kind for g in groups.values() for kind in {k for ks in g["kinds"] for k in ks}
+                      if len({ks.get(kind) for ks in g["kinds"]}) > 1})
     distinct = {f"{g['step']}:{key}": len(g["hashes"]) for key, g in sorted(groups.items(),
                                                                             key=lambda kv: (str(kv[1]['step']), kv[0]))}
     return {"profile": profile, "screen": screen,
