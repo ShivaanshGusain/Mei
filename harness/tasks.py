@@ -423,7 +423,9 @@ def _mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, com
     if family.legacy is None and not grade:
         raise ValueError(f"{family.name}'s verdict is the grade's: it can't run with grade off")
     passed = _passed_mei(mei_env)
-    trace = Path(trace) if trace else family.trace_path("reference")
+    # Absolute now: the runner's working folder is the sandbox, where a path
+    # relative to the caller's folder would point nowhere.
+    trace = Path(trace).resolve() if trace else family.trace_path("reference")
     root = Path(sandbox_root) if sandbox_root else default_root()
     name = fill_text(family.legacy.name, run_id) if family.legacy else None
     state: Dict[str, Any] = {"sandbox": None, "target": None, "started": None,
