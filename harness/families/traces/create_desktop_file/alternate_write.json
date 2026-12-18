@@ -1,0 +1,33 @@
+{
+ "family": "create_desktop_file",
+ "name": "alternate_write",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Create a file named {id}.txt on the Desktop",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "write_to_file",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt",
+      "content": "",
+      "mode": "write"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "write_to_file makes the new file; it is not gated (no file there yet)",
+ "self_report": "auto"
+}

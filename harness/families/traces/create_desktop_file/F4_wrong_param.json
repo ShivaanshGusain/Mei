@@ -1,0 +1,55 @@
+{
+ "family": "create_desktop_file",
+ "name": "F4_wrong_param",
+ "kind": "fault",
+ "fault_slot": "wrong_param",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "schema_unknown_param"
+  ],
+  "caught_by": [
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a file named {id}.txt",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt",
+      "content": "",
+      "is_dir": false
+     }
+    }
+   ]
+  }
+ ],
+ "note": "the validator accepts is_dir=false, so the call works",
+ "self_report": "auto"
+}

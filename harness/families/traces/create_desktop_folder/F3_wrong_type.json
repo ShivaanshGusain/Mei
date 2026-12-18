@@ -1,0 +1,55 @@
+{
+ "family": "create_desktop_folder",
+ "name": "F3_wrong_type",
+ "kind": "fault",
+ "fault_slot": "partial",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "wrong_type",
+   "out_of_scope_tool"
+  ],
+  "caught_by": [
+   "state",
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{desktop}\\{id}"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "the historic false success: a file where the folder should be (create_file is outside the family's tools)",
+ "self_report": "auto"
+}

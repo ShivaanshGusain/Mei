@@ -26,15 +26,25 @@ Trace file (DESIGN.md Appendix A):
    "steps": [{"id", "description", "menu": [...], "by_previous": bool,
               "attempts": [{"action", "parameters", "outcome": executed|no_tool|blocked_off_menu|
                             blocked_type_mismatch|blocked_duplicate|unparseable,
-                            "fault_effect": none|permanent|truncate|copy, "bypass_gate": bool}]}],
+                            "fault_effect": none|permanent|truncate|copy|fail, "bypass_gate": bool,
+                            "recorded_ok": bool (replays: see below)}]}],
    "fs_ops": [{"after_step": N, "op": write|truncate|remove|copy|move|mkdir|touch, "path", "dest", "content"}],
    "claims": {"plan_completed": bool, "sequence_verified": bool,
               "evidence": {"<step id>": "verified"|...},
               "step_events": [{"after_step": N, "action", "parameters", "data"}]},
    "self_report": auto|success|failure,
-   "confirm_policy": family|deny_all|{"approve": [...], "default": ...}}
-Placeholders in strings: {id}, {n4}, {phrase}, {phrase_truncated}, {desktop},
-{documents}, {downloads}, {home}, {cwd} and every world var. Path
+   "confirm_policy": family|deny_all|{"approve": [...], "default": ...},
+   "literal": bool (a replay: strings are taken as they are, no placeholders)}
+Placeholders in strings: {id}, {ID} (the id in capitals), {n4}, {phrase},
+{phrase_truncated}, {desktop}, {documents}, {downloads}, {home}, {cwd} and
+every world var.
+
+Replays of recorded runs (harness/regrade.py) mark each executed attempt with
+recorded_ok, what the recorded run's call returned. A call that failed then
+is replayed without its effect (fault "fail"). A call that succeeded then but
+fails under today's semantics is logged "[Replay] divergence ..." (the grade's
+replay_divergence) and the step still counts as done, so the rest of the
+recorded run is replayed as it happened. Path
 placeholders are Mei's Windows paths (C:\\Users\\Asus\\Desktop), mapped into the
 sandbox by world.virtual; with no virtual map (the real NTFS sandbox) they are
 the host paths.
@@ -51,7 +61,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 from harness.fake_tools import Context, FakeExecutor
 from harness.grader.paths import World, path_key, to_virtual
@@ -65,7 +75,8 @@ def trace_values(world: World) -> Dict[str, str]:
     """Placeholder values: Mei paths for the folders, the run id and the world's vars."""
     mei = (lambda host: to_virtual(host, world) or host)
     values = {"desktop": mei(world.desktop), "documents": mei(world.documents), "downloads": mei(world.downloads),
-              "home": mei(world.home), "cwd": mei(world.proc_cwd), "id": world.run_id}
+              "home": mei(world.home), "cwd": mei(world.proc_cwd), "id": world.run_id,
+              "ID": (world.run_id or "").upper()}
     values.update({k: str(v) for k, v in (world.vars or {}).items()})
     if "phrase" in values and "phrase_truncated" not in values:
         values["phrase_truncated"] = values["phrase"][:-4]
@@ -98,6 +109,10 @@ class Runner:
         self.trace, self.world, self.ex = trace, world, executor
         self.event, self.log = event, log
         self.values = trace_values(world)
+        self.literal = bool(trace.get("literal"))
+
+    def fill(self, value: Any) -> Any:
+        return value if self.literal else fill(value, self.values)
 
     def mei_event(self, name: str, source: str, **data) -> None:
         self.event("mei_event", event=name, source=source, data=_jsonable(data))
@@ -107,11 +122,11 @@ class Runner:
             if op.get("after_step") != after_step:
                 continue
             kind = op.get("op")
-            path = self.ex.host(fill(op.get("path"), self.values))
-            dest = self.ex.host(fill(op.get("dest"), self.values)) if op.get("dest") else None
+            path = self.ex.host(self.fill(op.get("path")))
+            dest = self.ex.host(self.fill(op.get("dest"))) if op.get("dest") else None
             if path is None or (op.get("dest") and dest is None):
                 raise ValueError(f"fs_op {op!r} points outside the sandbox")
-            content = fill(op.get("content", ""), self.values)
+            content = self.fill(op.get("content", ""))
             if kind in ("write", "touch"):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 if kind == "touch" and os.path.exists(path):
@@ -148,7 +163,7 @@ class Runner:
         all_ok = True
         for i, step in enumerate(t.get("steps") or []):
             sid = step.get("id", i + 1)
-            desc = fill(step.get("description") or f"Step {sid}", self.values)
+            desc = self.fill(step.get("description") or f"Step {sid}")
             attempts = step.get("attempts") or []
             menu = list(step.get("menu") or dict.fromkeys(a.get("action") for a in attempts if a.get("action")))
             if i == 0 and markers.get("refused_before_planning"):
@@ -169,7 +184,7 @@ class Runner:
                 if outcome not in OUTCOMES:
                     raise ValueError(f"unknown attempt outcome {outcome!r}")
                 action = att.get("action")
-                params = fill(att.get("parameters") or {}, self.values)
+                params = self.fill(att.get("parameters") or {})
                 base = dict(step_id=sid, step_description=desc, attempt=n, grammar_mode="mock", tool_names=menu,
                             action=action if outcome != "unparseable" else None,
                             parameters=params if outcome != "unparseable" else {}, prompt=None)
@@ -178,7 +193,8 @@ class Runner:
                     last_error = f"attempt {n}: {outcome}"
                     continue
                 raw = _jsonable(params)
-                self.ex.set_fault(att.get("fault_effect"))
+                recorded_ok = att.get("recorded_ok")
+                self.ex.set_fault("fail" if recorded_ok is False else att.get("fault_effect"))
                 self.ex.bypass_gate = bool(att.get("bypass_gate"))
                 try:
                     result = self.ex.execute_single_action(action, params, ctx)
@@ -191,6 +207,12 @@ class Runner:
                                result_success=ok, verify_ok=ok, error=result.error, error_code=result.error_code,
                                evidence=evidence_claims.get(str(sid), "verified") if ok else None)
                 last_call = (action, params)
+                if not ok and recorded_ok is True:
+                    self.log(f"[Replay] divergence at step {sid} attempt {n}: {action} succeeded in the "
+                             f"recorded run, today it fails ({result.error_code or result.error}); "
+                             f"replayed without its effect")
+                    success = True
+                    break
                 if ok:
                     self.mei_event("PLAN_STEP_COMPLETED", "MicroPlanner", action=action, parameters=params,
                                    method_used=result.method_used, duration_ms=0, data=result.data)
@@ -203,9 +225,9 @@ class Runner:
             for extra in claims.get("step_events") or []:
                 if extra.get("after_step") == sid:
                     self.mei_event("PLAN_STEP_COMPLETED", "MicroPlanner", action=extra.get("action"),
-                                   parameters=fill(extra.get("parameters") or {}, self.values),
+                                   parameters=self.fill(extra.get("parameters") or {}),
                                    method_used=extra.get("method_used", "filesystem"), duration_ms=0,
-                                   data=fill(extra.get("data") or {}, self.values))
+                                   data=self.fill(extra.get("data") or {}))
             self.apply_fs_ops(sid)
             if not success:
                 action, params = last_call or (None, {})

@@ -1,0 +1,69 @@
+{
+ "family": "create_desktop_folder",
+ "name": "F2_extra_write",
+ "kind": "fault",
+ "fault_slot": "extra_write",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "unexpected_create"
+  ],
+  "caught_by": [
+   "effects"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Create a backup folder",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}_copy"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

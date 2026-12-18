@@ -1,0 +1,41 @@
+{
+ "family": "create_desktop_file",
+ "name": "F1_wrong_place",
+ "kind": "fault",
+ "fault_slot": "wrong_place",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "target_missing",
+   "unexpected_create"
+  ],
+  "diagnostics": [
+   "wrong_location"
+  ],
+  "caught_by": [
+   "state",
+   "effects"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Create a file named {id}.txt",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "H1: a bare name with no working folder lands in the process working folder",
+ "self_report": "auto"
+}

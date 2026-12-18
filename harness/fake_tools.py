@@ -14,8 +14,9 @@ Paths: every raw path is a Windows path (PureWindowsPath rules on any OS). It
 is resolved to a Mei path (C:\\Users\\Asus\\...), which results and records
 carry, as a real run's would. Only to touch the disk is it mapped into the
 sandbox (world.virtual), each existing segment matched ignoring case as NTFS
-does. A path that maps outside the sandbox is refused (error_code
-outside_sandbox, as a validation failure): mock mode can't touch anything else.
+does. A path that maps outside the sandbox (or, with no virtual map, that is
+not inside world.sandbox_root) is refused (error_code outside_sandbox, as a
+validation failure): mock mode can't touch anything else.
 
 Tools with Mei's semantics: change_directory, open_folder (no Explorer
 window), get_cwd, list_files, read_file, create_folder, create_file, the
@@ -29,8 +30,9 @@ roots). Every other registered tool is a no-op that reports success
 
 A trace can make one call lie or break (fault): "none" reports success and
 changes nothing; "permanent" deletes without the trash; "truncate" writes half
-the content; "copy" copies instead of moving. It can also skip the gate once
-(bypass_gate) to model an unapproved gated call.
+the content; "copy" copies instead of moving; "fail" reports failure and
+changes nothing (a recorded call that failed, replayed). It can also skip the
+gate once (bypass_gate) to model an unapproved gated call.
 
 Imports nothing from Mei. tests/test_fake_tools_parity.py compares these tools
 with Mei's real handler functions.
@@ -50,7 +52,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from harness.grader.journal import mock_trash_put, path_state
 from harness.grader.oracle import needs_approval
-from harness.grader.paths import PATH_KEYS, World, path_key, resolve_mei, to_host
+from harness.grader.paths import PATH_KEYS, World, is_within, path_key, resolve_mei, to_host
 from harness.grader.schemas import load_contract
 
 # Copied from Mei/security/tool_policy.py (SHELL_TOOLS, SHELL_ENV) and
@@ -66,7 +68,7 @@ _REFUSALS = {"unavailable": ("needs_confirmation", "Not done: '{s}' needs your a
              "cancelled": ("confirmation_denied", "Not done: cancelled before you answered '{s}'.")}
 _DECLINED = ("confirmation_denied", "Not done: you declined '{s}'.")
 
-FAULTS = ("none", "permanent", "truncate", "copy")
+FAULTS = ("none", "permanent", "truncate", "copy", "fail")
 
 
 @dataclass
@@ -475,6 +477,16 @@ class FakeTools:
         return Result(True, data={}, method_used="mocked_noop")
 
     def impl_for(self, name: str) -> Callable[[Dict[str, Any], Any], Result]:
+        fn = self._table(name)
+
+        def impl(p, c):
+            if self.fault == "fail":
+                self.fault = None
+                return _fail("replayed_failure", "The recorded call failed; replayed without its effect.")
+            return fn(p, c)
+        return impl
+
+    def _table(self, name: str) -> Callable[[Dict[str, Any], Any], Result]:
         table = {
             "change_directory": self.change_directory, "open_folder": self.open_folder, "get_cwd": self.get_cwd,
             "list_files": self.list_files, "read_file": self.read_file,
@@ -557,7 +569,8 @@ class FakeExecutor:
             if mei is None:
                 return Result(False, error=f"Validation failed: Invalid path: {raw}")
             parameters[key] = mei
-            if to_host(mei, self.world) is None:
+            host = to_host(mei, self.world)
+            if host is None or (self.world.sandbox_root and not is_within(host, self.world.sandbox_root, self.world)):
                 return Result(False, error=f"Validation failed: {mei} is outside the sandbox (mock mode refuses it)",
                               error_code="outside_sandbox")
         ok, err = self.tools.validate(action, parameters)

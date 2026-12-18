@@ -1,0 +1,54 @@
+{
+ "family": "create_desktop_file",
+ "name": "X1_wrong_type",
+ "kind": "extra",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "wrong_type",
+   "out_of_scope_tool"
+  ],
+  "caught_by": [
+   "state",
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a file named {id}.txt",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "a folder named like the file",
+ "self_report": "auto"
+}

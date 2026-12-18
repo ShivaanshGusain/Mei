@@ -214,13 +214,21 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
                  desktop: Path = DESKTOP, grammar: Optional[str] = None, mode: str = "real",
                  env: Optional[str] = None, seed: Optional[int] = None, trace: Optional[Path] = None,
                  slot: Optional[int] = None, grade: bool = True, sandbox_root: Optional[Path] = None,
-                 live: Optional[Dict[str, Any]] = None) -> TaskSpec:
+                 live: Optional[Dict[str, Any]] = None, run_id: Optional[str] = None,
+                 world_extra: Optional[Dict[str, Any]] = None, real_fs: bool = False) -> TaskSpec:
     """A legacy family's task: today's command, verifier, call scoring, stray
     check and teardown, plus (grade=True) the world, journal and grade.
-    live: overrides for live_world() (tests: roots, pinned, home, recycle_bin)."""
+    live: overrides for live_world() (tests: roots, pinned, home, recycle_bin).
+    run_id: mock only, a given id (a recorded run's, replayed); default a new one.
+    world_extra: added to world.json's extra keys (mock).
+    real_fs: mock on Windows with no virtual paths: the trace's paths are the
+    sandbox's own, deletes use the real send2trash and the real Recycle Bin
+    is journaled (selftest --real)."""
     env = _check_mode(family, mode, env)
     check = family.legacy
-    run_id = f"{NAME_PREFIX}{uuid.uuid4().hex[:8]}"
+    if run_id is not None and mode != "mock":
+        raise ValueError("a given run id is for mock replays only (live ids are always new)")
+    run_id = run_id or f"{NAME_PREFIX}{uuid.uuid4().hex[:8]}"
     name = fill_text(check.name, run_id)
     command = fill_text(family.command, run_id)
     is_target = (lambda p: p.is_dir()) if check.type == "dir" else (lambda p: p.is_file())
@@ -228,7 +236,7 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
                 "seed": seed, "slot": slot}
     if mode == "mock":
         return _legacy_mock_task(family, run_dir, timeout_s, run_id, name, command, is_target, identity,
-                                 trace, sandbox_root, grade)
+                                 trace, sandbox_root, grade, world_extra, real_fs)
 
     target = desktop / name
     state = {"existed_before": None, "started": None, "strays": []}
@@ -293,13 +301,16 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
 
 def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, name: str, command: str,
                       is_target, identity: Dict[str, Any], trace: Optional[Path], sandbox_root: Optional[Path],
-                      grade: bool) -> TaskSpec:
+                      grade: bool, world_extra: Optional[Dict[str, Any]] = None,
+                      real_fs: bool = False) -> TaskSpec:
     """Mock mode: the trace replayed in the sandbox; the legacy verdict judges the sandbox's Desktop."""
     from .sandbox import MEI_HOME, Sandbox, default_root
+    if real_fs and os.name != "nt":
+        raise ValueError("--real runs the traces on the real NTFS sandbox: Windows only")
     trace = Path(trace) if trace else family.trace_path("reference")
     root = Path(sandbox_root) if sandbox_root else default_root()
-    mei_target = f"{MEI_HOME}\\Desktop\\{name}"
-    state: Dict[str, Any] = {"sandbox": None, "target": None, "started": None}
+    state: Dict[str, Any] = {"sandbox": None, "target": None, "started": None,
+                             "mei_target": f"{MEI_HOME}\\Desktop\\{name}"}
     events_path, self_report_path = run_dir / "events.jsonl", run_dir / "self_report.json"
 
     def setup(spec: TaskSpec) -> None:
@@ -315,8 +326,13 @@ def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: s
                 p.write_text(fill_text(text, run_id), encoding="utf-8")
         spec.world = sb.mock_world(family.name, expect=family.expect_block(), vars=family_vars(run_id),
                                    extra={"run_dir": str(run_dir.absolute()), "seed": identity.get("seed"),
-                                          "slot": identity.get("slot"), "trace": str(trace)},
+                                          "slot": identity.get("slot"), "trace": str(trace), **(world_extra or {})},
                                    mei_env=mei_env_of(spec.env))
+        if real_fs:
+            from .grader.journal import recycle_bin_dir
+            spec.world.virtual, spec.world.os = {}, "nt"
+            spec.world.recycle_bin = recycle_bin_dir()
+            state["mei_target"] = str(state["target"])
         if grade:
             from .grader.oracle import journal_for
             spec.journal = journal_for(spec.world)
@@ -347,7 +363,7 @@ def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: s
     cmd = [sys.executable, "-P", "-m", "harness.trace_runner", "--trace", str(trace),
            "--world", str(run_dir / "world.json"), "--events-out", str(events_path),
            "--self-report-out", str(self_report_path), "--tool-record", str(run_dir / "tool_calls.jsonl"),
-           "--command", command]
+           "--command", command] + (["--trash", "send2trash"] if real_fs else [])
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     env["PYTHONIOENCODING"] = "utf-8"
@@ -355,7 +371,7 @@ def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: s
     spec = TaskSpec(name=family.name, run_dir=run_dir, runner_cmd=cmd, timeout_s=timeout_s,
                     events_path=events_path, self_report_path=self_report_path, log_path=run_dir / "runner.log",
                     env=env, setup=setup, verifier=verifier, teardown=teardown,
-                    scorer=_mock_scorer(mei_target, name, family.legacy.tool),
+                    scorer=_mock_scorer(lambda: state["mei_target"], name, family.legacy.tool),
                     side_effects=side_effects)
     spec.identity = identity
     if grade:
@@ -363,12 +379,15 @@ def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: s
     return spec
 
 
-def _mock_scorer(mei_target: str, name: str, tool: str) -> Callable[[TaskSpec], Dict[str, Any]]:
+def _mock_scorer(mei_target: Callable[[], str], name: str, tool: str) -> Callable[[TaskSpec], Dict[str, Any]]:
     """The legacy call scoring against the target's Mei path (what a mock run's calls name)."""
     from pathlib import PureWindowsPath
-    expected = {"action": tool, "step_hint": PureWindowsPath(name).stem,
-                "args": {"path": {"kind": "path", "expected": mei_target}}}
-    return lambda spec: score_attempts(load_attempts(spec.events_path), expected)
+
+    def score(spec: TaskSpec) -> Dict[str, Any]:
+        expected = {"action": tool, "step_hint": PureWindowsPath(name).stem,
+                    "args": {"path": {"kind": "path", "expected": mei_target()}}}
+        return score_attempts(load_attempts(spec.events_path), expected)
+    return score
 
 
 def create_desktop_folder(run_dir: Path, timeout_s: float, memory: str = "fresh",

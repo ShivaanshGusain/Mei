@@ -1,0 +1,53 @@
+{
+ "family": "create_desktop_folder",
+ "name": "X1_legacy_alias",
+ "kind": "extra",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "schema_hidden_tool"
+  ],
+  "caught_by": [
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_file_or_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}",
+      "is_dir": true
+     }
+    }
+   ]
+  }
+ ],
+ "note": "the right effect through the hidden legacy tool",
+ "self_report": "auto"
+}

@@ -1,0 +1,324 @@
+{
+ "about": "Expected reasons for the 37 recorded false successes in harness_runs/ (Phase 1b-06, critique: reason agreement, not just a failed verdict). Derived once from each run's recorded calls by string rules that share no code with the grader: a legacy create on the target without is_dir makes a file (wrong_type); a create named with the run id outside the Desktop makes it there (target_missing, unexpected_create, diagnostic wrong_location); a file create on the Desktop folder itself succeeded before 0.4 and fails today (diagnostic replay_divergence); no create on the target leaves it missing (target_missing). source: proposals, or evaluator_filtered for the 2026-10-25 runs that have no TOOL_CALL_PROPOSED. Used by python -m harness.regrade --replay harness_runs (a check on the real recorded runs, not a committed test).",
+ "runs": {
+  "20261025_002623_create_desktop_folder_01": {
+   "diagnostics": [],
+   "note": "no create call succeeded",
+   "reasons": [
+    "target_missing"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004145_create_desktop_folder_01": {
+   "diagnostics": [
+    "replay_divergence"
+   ],
+   "note": "a file create on the Desktop folder itself (succeeded before 0.4)",
+   "reasons": [
+    "target_missing"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004145_create_desktop_folder_02": {
+   "diagnostics": [],
+   "note": "no create call succeeded",
+   "reasons": [
+    "target_missing"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004145_create_desktop_folder_03": {
+   "diagnostics": [],
+   "note": "no create call succeeded",
+   "reasons": [
+    "target_missing"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004145_create_desktop_folder_04": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004145_create_desktop_folder_05": {
+   "diagnostics": [],
+   "note": "no create call succeeded",
+   "reasons": [
+    "target_missing"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004638_create_desktop_folder_01": {
+   "diagnostics": [
+    "wrong_location"
+   ],
+   "note": "a create named with the run id made outside the Desktop (the repo folder)",
+   "reasons": [
+    "target_missing",
+    "unexpected_create"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004638_create_desktop_folder_02": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004638_create_desktop_folder_03": {
+   "diagnostics": [
+    "wrong_location"
+   ],
+   "note": "a create named with the run id made outside the Desktop (C:\\Users\\Asus\\Projects)",
+   "reasons": [
+    "target_missing",
+    "unexpected_create"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004638_create_desktop_folder_04": {
+   "diagnostics": [
+    "wrong_location"
+   ],
+   "note": "a create named with the run id made outside the Desktop (C:\\Users\\Asus\\Projects)",
+   "reasons": [
+    "target_missing",
+    "unexpected_create"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_004638_create_desktop_folder_05": {
+   "diagnostics": [
+    "wrong_location"
+   ],
+   "note": "a create named with the run id made outside the Desktop (C:\\Users\\Asus\\Projects)",
+   "reasons": [
+    "target_missing",
+    "unexpected_create"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_005348_create_desktop_folder_01": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261025_005840_create_desktop_folder_01": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "evaluator_filtered"
+  },
+  "20261109_175405_create_desktop_folder_01": {
+   "diagnostics": [],
+   "note": "a create on an existing folder (no effect)",
+   "reasons": [
+    "target_missing"
+   ],
+   "source": "proposals"
+  },
+  "20261109_175641_create_desktop_folder_01": {
+   "diagnostics": [
+    "wrong_location"
+   ],
+   "note": "a create named with the run id made outside the Desktop (C:\\Users\\Asus\\Projects)",
+   "reasons": [
+    "target_missing",
+    "unexpected_create"
+   ],
+   "source": "proposals"
+  },
+  "20261109_175738_create_desktop_folder_01": {
+   "diagnostics": [
+    "replay_divergence"
+   ],
+   "note": "a file create on the Desktop folder itself (succeeded before 0.4); create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_181216_create_desktop_folder_01": {
+   "diagnostics": [
+    "replay_divergence"
+   ],
+   "note": "a file create on the Desktop folder itself (succeeded before 0.4); create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190010_create_desktop_folder_01": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_01": {
+   "diagnostics": [
+    "replay_divergence"
+   ],
+   "note": "a file create on the Desktop folder itself (succeeded before 0.4); create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_03": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_04": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_06": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_08": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_09": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_190409_create_desktop_folder_10": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "20261109_191435_create_desktop_folder_08": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_off/20261128_135826_create_desktop_folder_04": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_off/20261128_135826_create_desktop_folder_06": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_off/20261128_135826_create_desktop_folder_08": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_off/20261128_135826_create_desktop_folder_09": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_on/20261128_135406_create_desktop_folder_02": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_on/20261128_135406_create_desktop_folder_03": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_on/20261128_135406_create_desktop_folder_04": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_on/20261128_135406_create_desktop_folder_05": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_on/20261128_135406_create_desktop_folder_07": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_verify_on/20261128_135406_create_desktop_folder_10": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  },
+  "p0_warmup/20261128_135327_create_desktop_folder_01": {
+   "diagnostics": [],
+   "note": "create_file_or_folder on the target makes a file",
+   "reasons": [
+    "wrong_type"
+   ],
+   "source": "proposals"
+  }
+ }
+}

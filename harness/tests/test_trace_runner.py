@@ -11,8 +11,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from harness.grader.oracle import grade, journal_for
 from harness.grader.trace import load_trace
 from harness.sandbox import Sandbox

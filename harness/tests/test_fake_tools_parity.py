@@ -27,6 +27,7 @@ from harness.grader.schemas import _literal
 REPO = Path(__file__).resolve().parents[2]
 SYSTEM = REPO / "Mei" / "action" / "handlers" / "system"
 MEI_ROOT = "C:\\P"
+HOST_OS = "nt" if os.name == "nt" else "posix"   # the host's own path flavour
 
 
 def _pkg(name):
@@ -116,7 +117,7 @@ def run_real(handlers, root: Path, action, params):
 
 
 def run_fake(root: Path, action, params):
-    world = World(os="posix", case_insensitive=True, home=str(root), virtual={MEI_ROOT: str(root)})
+    world = World(os=HOST_OS, case_insensitive=True, home=str(root), virtual={MEI_ROOT: str(root)})
     tools = FakeTools(world)
     p = {k: (MEI_ROOT + "\\" + v.replace("/", "\\") if k in PATHS else v) for k, v in params.items()}
     ok, err = tools.validate(action, p)
@@ -169,7 +170,7 @@ def test_fake_tools_match_meis_handlers(tmp_path, handlers, name, layout, calls)
 def test_fake_tools_ignore_case_like_ntfs(tmp_path):
     root = tmp_path / "fake"
     build(root, {"Desktop/Box": None})
-    world = World(os="posix", case_insensitive=True, home=str(root), virtual={MEI_ROOT: str(root)})
+    world = World(os=HOST_OS, case_insensitive=True, home=str(root), virtual={MEI_ROOT: str(root)})
     tools = FakeTools(world)
     r = tools.impl_for("create_file")({"path": MEI_ROOT + "\\desktop\\BOX\\n.txt", "content": "x"}, None)
     assert r.success and (root / "Desktop" / "Box" / "n.txt").read_text() == "x"
@@ -188,7 +189,7 @@ def test_copied_tables_match_mei():
 def test_executor_refuses_paths_outside_the_sandbox(tmp_path):
     root = tmp_path / "home"
     build(root, {"Desktop": None})
-    world = World(os="posix", case_insensitive=True, home=str(root), proc_cwd=str(tmp_path / "cwd"),
+    world = World(os=HOST_OS, case_insensitive=True, home=str(root), proc_cwd=str(tmp_path / "cwd"),
                   virtual={"C:\\Users\\Asus": str(root)})
     ex = FakeExecutor(world)
     r = ex.execute_single_action("create_folder", {"path": "D:\\elsewhere\\x"})
@@ -196,3 +197,17 @@ def test_executor_refuses_paths_outside_the_sandbox(tmp_path):
     assert not (tmp_path / "elsewhere").exists()
     rel = ex.execute_single_action("create_folder", {"path": "Desktop\\made"})
     assert rel.success and rel.data["path"] == "C:\\Users\\Asus\\Desktop\\made" and (root / "Desktop" / "made").is_dir()
+
+
+def test_a_host_path_outside_the_sandbox_root_is_refused(tmp_path):
+    # With no virtual map (the real NTFS self-test) or a POSIX path in mock, to_host
+    # returns the path itself: the sandbox root still bounds what a call may touch.
+    sb = tmp_path / "sb"
+    (sb / "home" / "Desktop").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    world = World(os=HOST_OS, case_insensitive=True, home=str(sb / "home"), proc_cwd=str(sb / "cwd"),
+                  sandbox_root=str(sb), virtual={"Q:\\Mock\\Home": str(sb / "home")})
+    r = FakeExecutor(world).execute_single_action("create_folder", {"path": str(outside)})
+    assert (r.success, r.error_code) == (False, "outside_sandbox") and not outside.exists()
+    inside = FakeExecutor(world).execute_single_action("create_folder", {"path": str(sb / "home" / "Desktop" / "x")})
+    assert inside.success and (sb / "home" / "Desktop" / "x").is_dir()

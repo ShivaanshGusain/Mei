@@ -1,0 +1,31 @@
+{
+ "family": "create_desktop_folder",
+ "name": "alternate_case",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Create a folder named {id} on the Desktop",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "desktop\\{ID}"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "the name and the Desktop in other letter case: the same path on NTFS",
+ "self_report": "auto"
+}

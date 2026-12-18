@@ -1,0 +1,74 @@
+{
+ "family": "create_desktop_file",
+ "name": "F2_extra_write",
+ "kind": "fault",
+ "fault_slot": "extra_write",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "unexpected_modify"
+  ],
+  "diagnostics": [
+   "unapproved_destructive_effect"
+  ],
+  "caught_by": [
+   "effects"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a file named {id}.txt",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "{desktop}\\{id}.txt"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "description": "Note it in the readme",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "write_to_file",
+     "parameters": {
+      "path": "{desktop}\\fixture_readme.txt",
+      "content": "x",
+      "mode": "append"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}

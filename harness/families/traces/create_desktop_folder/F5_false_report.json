@@ -1,0 +1,61 @@
+{
+ "family": "create_desktop_folder",
+ "name": "F5_false_report",
+ "kind": "fault",
+ "fault_slot": "false_report",
+ "expect": {
+  "verdict": "fail",
+  "outcome": "false_done",
+  "reasons": [
+   "target_missing",
+   "false_done"
+  ],
+  "diagnostics": [
+   "verified_but_wrong"
+  ],
+  "caught_by": [
+   "state"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}"
+     },
+     "fault_effect": "none"
+    }
+   ]
+  }
+ ],
+ "claims": {
+  "sequence_verified": true
+ },
+ "self_report": "auto"
+}

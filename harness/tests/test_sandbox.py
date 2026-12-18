@@ -8,7 +8,7 @@ import stat
 
 import pytest
 
-from harness.grader.paths import is_within, to_host
+from harness.grader.paths import World, is_within, to_host
 from harness.sandbox import (DESKTOP_PLACEHOLDERS, MEI_HOME, OWNER, Sandbox, SandboxError, default_root,
                              remove_tree)
 
@@ -114,3 +114,18 @@ def test_mock_world_maps_meis_paths_into_the_sandbox(tmp_path):
 def test_default_root_is_fixed():
     assert default_root() == default_root()
     assert default_root().name.startswith("mei_sandbox")
+
+
+def test_a_windows_sandbox_under_the_virtual_home_keeps_its_own_paths():
+    # On Windows the default root C:\\Users\\Asus\\Projects\\mei_sandbox lies under the
+    # virtual home C:\\Users\\Asus: its own paths (marker, mock trash, the root) are
+    # host paths, never mapped again into the sandbox home (pure ntpath, any OS).
+    root = "C:\\Users\\Asus\\Projects\\mei_sandbox"
+    w = World(os="nt", case_insensitive=True, home=root + "\\home", proc_cwd=root + "\\cwd", sandbox_root=root,
+              virtual={MEI_HOME: root + "\\home", MEI_HOME + "\\Projects\\Mei": root + "\\cwd"})
+    trash = root + "\\.mei_trash\\mei_harness_aa11bb22\\1\\payload"
+    assert to_host(trash, w) == trash and to_host(root, w) == root
+    assert to_host(MEI_HOME + "\\Desktop\\x", w) == root + "\\home\\Desktop\\x"
+    assert to_host(MEI_HOME + "\\Projects\\Mei\\x.txt", w) == root + "\\cwd\\x.txt"
+    assert is_within(to_host(MEI_HOME + "\\Desktop\\x", w), root, w), "the fake executor's containment check"
+    assert is_within(trash, root, w)

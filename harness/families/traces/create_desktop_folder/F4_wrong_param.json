@@ -1,0 +1,54 @@
+{
+ "family": "create_desktop_folder",
+ "name": "F4_wrong_param",
+ "kind": "fault",
+ "fault_slot": "wrong_param",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "schema_unknown_param"
+  ],
+  "caught_by": [
+   "calls"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{desktop}\\{id}",
+      "is_dir": "true"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "the validator accepts is_dir='true', so the call works",
+ "self_report": "auto"
+}

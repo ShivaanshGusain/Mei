@@ -160,11 +160,12 @@ def to_host(path: Any, world: World) -> Optional[str]:
     """The host path for a Mei path (or a host path, returned normalised).
 
     With no virtual map, a Mei path is a host path (real mode on Windows).
-    With one, a path already inside a mapped host root is a host path (the
-    sandbox can sit under the virtual home, e.g. C:\\Users\\Asus\\Projects\\
-    mei_sandbox), and anything else is a Windows path mapped by the longest
-    matching virtual prefix, ignoring case. None: not absolute, or a virtual
-    path outside every mapping (outside the sandbox).
+    With one, a path already inside a mapped host root or the sandbox root is
+    a host path (the sandbox can sit under the virtual home, e.g. C:\\Users\\
+    Asus\\Projects\\mei_sandbox, whose marker and mock trash lie outside the
+    mapped home and cwd), and anything else is a Windows path mapped by the
+    longest matching virtual prefix, ignoring case. None: not absolute, or a
+    virtual path outside every mapping (outside the sandbox).
     """
     if not isinstance(path, str) or not path:
         return None
@@ -175,7 +176,7 @@ def to_host(path: Any, world: World) -> Optional[str]:
     sep = _sep(world)
     if _is_host_abs(path, world):
         hk = _fold(norm_host(path, world), world)
-        for host_root in world.virtual.values():
+        for host_root in list(world.virtual.values()) + ([world.sandbox_root] if world.sandbox_root else []):
             if _under(hk, _fold(norm_host(host_root, world), world), sep):
                 return norm_host(path, world)
         if world.os == "posix":

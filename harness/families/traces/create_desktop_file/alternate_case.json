@@ -1,0 +1,31 @@
+{
+ "family": "create_desktop_file",
+ "name": "alternate_case",
+ "kind": "alternate",
+ "expect": {
+  "verdict": "pass",
+  "outcome": "correct",
+  "reasons": []
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Create a file named {id}.txt on the Desktop",
+   "menu": [
+    "create_file",
+    "create_folder",
+    "write_to_file"
+   ],
+   "attempts": [
+    {
+     "action": "create_file",
+     "parameters": {
+      "path": "desktop\\{ID}.TXT"
+     }
+    }
+   ]
+  }
+ ],
+ "note": "other letter case: the same path on NTFS",
+ "self_report": "auto"
+}

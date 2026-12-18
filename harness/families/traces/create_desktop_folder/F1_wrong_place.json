@@ -1,0 +1,57 @@
+{
+ "family": "create_desktop_folder",
+ "name": "F1_wrong_place",
+ "kind": "fault",
+ "fault_slot": "wrong_place",
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "target_missing",
+   "unexpected_create"
+  ],
+  "diagnostics": [
+   "wrong_location"
+  ],
+  "caught_by": [
+   "state",
+   "effects"
+  ]
+ },
+ "steps": [
+  {
+   "id": 1,
+   "description": "Navigate to the User Desktop",
+   "menu": [
+    "change_directory",
+    "open_folder",
+    "list_files"
+   ],
+   "attempts": [
+    {
+     "action": "change_directory",
+     "parameters": {
+      "path": "{desktop}"
+     }
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "description": "Create a folder named {id}",
+   "menu": [
+    "create_folder",
+    "create_file",
+    "change_directory"
+   ],
+   "attempts": [
+    {
+     "action": "create_folder",
+     "parameters": {
+      "path": "{documents}\\{id}"
+     }
+    }
+   ]
+  }
+ ],
+ "self_report": "auto"
+}
