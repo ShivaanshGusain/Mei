@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from harness.grader.oracle import grade, journal_for
 from harness.grader.trace import load_trace
 from harness.sandbox import Sandbox
@@ -151,6 +153,39 @@ def test_outside_the_sandbox_is_refused_and_graded(tmp_path):
     call = rows(run_dir / "tool_calls.jsonl")[0]
     assert (call["level"], call["error_code"], call["method_used"]) == ("execute", "outside_sandbox", "validation")
     assert g["verdict"] == "fail" and "outside_sandbox_attempt" in g["reasons"]
+
+
+@pytest.mark.parametrize("virtual", [True, False], ids=["mapped", "no virtual map (--real)"])
+def test_fs_ops_never_touch_anything_outside_the_sandbox(tmp_path, virtual):
+    from harness.fake_tools import FakeExecutor
+    from harness.trace_runner import Runner
+    sb = Sandbox.create(tmp_path / "sb", RUN_ID)
+    world = sb.mock_world("create_desktop_file", expect=FOLDER, vars={"n4": "4821"})
+    if not virtual:
+        world.virtual = {}
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    inside = str(sb.desktop / "inside.txt")
+    ops = [{"op": "write", "path": str(outside / "new.txt"), "content": "x"},
+           {"op": "remove", "path": str(outside)},
+           {"op": "remove", "path": str(outside / "keep.txt")},
+           {"op": "touch", "path": str(sb.desktop / ".." / ".." / ".." / "outside" / "dotdot.txt")},
+           {"op": "move", "path": inside, "dest": str(outside / "moved.txt")},
+           {"op": "copy", "path": inside, "dest": str(outside / "copied.txt")},
+           {"op": "remove", "path": str(sb.root)}]
+    for i, op in enumerate(ops):
+        (sb.desktop / "inside.txt").write_text("mine")
+        runner = Runner({"fs_ops": [dict(op, after_step=1)]}, world, FakeExecutor(world), lambda *a, **k: None,
+                        lambda line: None)
+        with pytest.raises(ValueError, match="outside the sandbox"):
+            runner.apply_fs_ops(1)
+        assert sorted(os.listdir(outside)) == ["keep.txt"], op
+        assert (sb.desktop / "inside.txt").read_text() == "mine" and sb.marker.exists(), op
+    # Inside the sandbox they apply.
+    Runner({"fs_ops": [{"after_step": 1, "op": "write", "path": inside, "content": "new"}]}, world,
+           FakeExecutor(world), lambda *a, **k: None, lambda line: None).apply_fs_ops(1)
+    assert (sb.desktop / "inside.txt").read_text() == "new"
 
 
 def test_case_variant_relative_alternate_lands_in_the_desktop(tmp_path):

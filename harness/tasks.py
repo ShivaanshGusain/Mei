@@ -10,7 +10,9 @@ Phase 1b: a task is a family (harness/families) run in a mode and an env.
                         --schema-dump) and MEI_LOG_DIR=<run_dir>/logs (Mei's
                         logs no longer go to the repo's logs/). The world is
                         described (world.json), journaled and graded; the
-                        legacy verdict stays the task verdict.
+                        legacy verdict stays the task verdict. Teardown also
+                        closes the File Explorer windows the run's open_folder
+                        calls opened (harness/explorer.py).
   mode mock             the family's trace (default: its reference) replayed
                         by harness.trace_runner in the sandbox (harness/sandbox.py);
                         no models, any OS.
@@ -26,6 +28,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from . import explorer
 from .families import FAMILIES, Family, get_family
 from .families.base import VOLATILE_GAP_S, family_vars, fill_text, live_world, mei_env_of
 from .scoring import load_attempts, score_attempts
@@ -235,11 +238,11 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
     identity = {"run_id": run_id, "family": family.name, "command": command, "mode": mode, "env": env,
                 "seed": seed, "slot": slot}
     if mode == "mock":
-        return _legacy_mock_task(family, run_dir, timeout_s, run_id, name, command, is_target, identity,
+        return _legacy_mock_task(family, run_dir, timeout_s, run_id, name, command, identity,
                                  trace, sandbox_root, grade, world_extra, real_fs)
 
     target = desktop / name
-    state = {"existed_before": None, "started": None, "strays": []}
+    state = {"existed_before": None, "started": None, "strays": [], "explorer_before": None}
 
     def setup(spec: TaskSpec) -> None:
         if not desktop.is_dir():
@@ -248,11 +251,13 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
         if state["existed_before"]:
             raise RuntimeError(f"{target} already exists; refusing to run")
         state["started"] = time.time()
+        state["explorer_before"] = explorer.list_windows()   # None off Windows
         if grade:
             from .grader.oracle import journal_for
             spec.world = live_world(family, run_id, run_dir, desktop, mei_env=mei_env_of(spec.env),
                                     extra={"seed": seed, "slot": slot}, **(live or {}))
             spec.journal = journal_for(spec.world)
+            spec.settle_roots = _primary_roots(spec.journal) or [desktop]
 
     def verifier(spec: TaskSpec) -> bool:
         return is_target(target)
@@ -262,17 +267,20 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
         return {"strays": state["strays"]}
 
     def teardown(spec: TaskSpec) -> Dict[str, Any]:
+        # The Explorer windows the run's open_folder calls opened (outside the
+        # runner's job, so the kill left them): closed, leftovers listed.
+        windows = explorer.sweep(state["explorer_before"], explorer.opened_folders(spec.run_dir))
         # Only delete what this run created: it must not have existed at
         # setup, and must be the exact uniquely-named path we asked for.
         if state["existed_before"] is not False:
-            return {}
+            return windows
         if target.parent != desktop or not target.name.startswith(NAME_PREFIX):
             raise RuntimeError(f"refusing to delete unexpected path {target}")
         if target.is_dir():
             shutil.rmtree(target)
         elif target.exists():
             target.unlink()
-        return remove_strays(state["strays"], run_id)
+        return {**remove_strays(state["strays"], run_id), **windows}
 
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "task.txt").write_text(f"target={target}\n", encoding="utf-8")
@@ -295,15 +303,24 @@ def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = 
                             "--schema-dump", str(run_dir / "tool_schemas.json")]
         spec.grader = _grader
         spec.volatile_gap_s = VOLATILE_GAP_S
-        spec.settle_roots = [desktop]
+        spec.settle_roots = [desktop]   # setup replaces it with the journal's Desktop root (its prune)
     return spec
 
 
+def _primary_roots(journal) -> List[Any]:
+    """The journal's primary RootSpecs: what SETTLE polls, with their depth and prune."""
+    return [s for s in getattr(journal, "specs", None) or [] if s.role == "primary"]
+
+
 def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, name: str, command: str,
-                      is_target, identity: Dict[str, Any], trace: Optional[Path], sandbox_root: Optional[Path],
+                      identity: Dict[str, Any], trace: Optional[Path], sandbox_root: Optional[Path],
                       grade: bool, world_extra: Optional[Dict[str, Any]] = None,
                       real_fs: bool = False) -> TaskSpec:
-    """Mock mode: the trace replayed in the sandbox; the legacy verdict judges the sandbox's Desktop."""
+    """Mock mode: the trace replayed in the sandbox; the legacy verdict judges the sandbox's Desktop.
+    The mock models NTFS (world.case_insensitive), so the verifier finds the target
+    whatever its letter case on disk (the fake tools keep the spelling a call used:
+    'desktop\\{ID}' makes Desktop/MEI_HARNESS_...), as Windows would, and the call
+    scorer compares paths ignoring case too."""
     from .sandbox import MEI_HOME, Sandbox, default_root
     if real_fs and os.name != "nt":
         raise ValueError("--real runs the traces on the real NTFS sandbox: Windows only")
@@ -337,11 +354,13 @@ def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: s
             from .grader.oracle import journal_for
             spec.journal = journal_for(spec.world)
         spec.cwd = sb.cwd
-        spec.settle_roots = [sb.root]
+        spec.settle_roots = _primary_roots(spec.journal) or [sb.root]
         (run_dir / "task.txt").write_text(f"target={state['target']}\ntrace={trace}\n", encoding="utf-8")
 
     def verifier(spec: TaskSpec) -> bool:
-        return is_target(state["target"])
+        from .grader.journal import path_state
+        found = path_state(str(state["target"]), case_insensitive=_case_insensitive(spec))
+        return found["type"] == family.legacy.type
 
     def side_effects(spec: TaskSpec) -> Dict[str, Any]:
         sb = state["sandbox"]
@@ -379,13 +398,20 @@ def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: s
     return spec
 
 
+def _case_insensitive(spec: TaskSpec) -> bool:
+    """A mock run's world says whether paths ignore case (the mock models NTFS: yes)."""
+    return bool(getattr(spec.world, "case_insensitive", True))
+
+
 def _mock_scorer(mei_target: Callable[[], str], name: str, tool: str) -> Callable[[TaskSpec], Dict[str, Any]]:
-    """The legacy call scoring against the target's Mei path (what a mock run's calls name)."""
+    """The legacy call scoring against the target's Mei path (what a mock run's calls
+    name), ignoring case where the world does (the mock models NTFS)."""
     from pathlib import PureWindowsPath
 
     def score(spec: TaskSpec) -> Dict[str, Any]:
         expected = {"action": tool, "step_hint": PureWindowsPath(name).stem,
-                    "args": {"path": {"kind": "path", "expected": mei_target()}}}
+                    "args": {"path": {"kind": "path", "expected": mei_target(),
+                                      "case_insensitive": _case_insensitive(spec)}}}
         return score_attempts(load_attempts(spec.events_path), expected)
     return score
 

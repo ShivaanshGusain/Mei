@@ -634,11 +634,16 @@ def added_items(before: Dict[str, RecycledItem], after: Dict[str, RecycledItem])
 # --- settle and the id sweep ----------------------------------------------------------------
 
 def _signature(specs: Sequence[RootSpec], case_insensitive: bool) -> Tuple:
+    """What diff() compares, read under each spec's own depth and prune: the
+    entries, their types, and a file's size and mtime. A folder's own mtime is
+    left out, as diff() ignores it: a pruned .git whose index git rewrites (an
+    IDE's refresh) changes only that, and the entries inside it are unseen."""
     sig = []
     for spec in specs:
         snap = snapshot(spec, case_insensitive, hash_files=False)
         sig.append((spec.path, snap.exists,
-                    tuple(sorted((k, e.type, e.size, e.mtime_ns) for k, e in snap.entries.items()))))
+                    tuple(sorted((k, e.type, e.size, None if e.type == "dir" else e.mtime_ns)
+                                 for k, e in snap.entries.items()))))
     return tuple(sig)
 
 
@@ -646,7 +651,9 @@ def settle(specs: Sequence[RootSpec], case_insensitive: bool = True, poll_s: flo
            clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
            ) -> Dict[str, Any]:
     """Poll the roots' metadata every poll_s until two reads in a row are equal,
-    for at most max_s. stable=False means they were still changing."""
+    for at most max_s. stable=False means they were still changing. Pass the
+    journal's own RootSpecs (their prune and depth), so settle watches what the
+    journal sees and nothing else."""
     t0 = clock()
     prev = _signature(specs, case_insensitive)
     polls = 1

@@ -123,6 +123,18 @@ def test_path_case_follows_platform_rule():
     assert not path_matches(wrong_case, TARGET, case_insensitive=False)
 
 
+@pytest.mark.parametrize("rule_ci,correct", [(True, True), (False, False)])
+def test_a_path_rule_can_say_whether_case_counts(rule_ci, correct):
+    # Phase 1b: the mock models NTFS on any host, so its scorer ignores case
+    # wherever it runs; a rule without the key follows the OS (above).
+    expected = {"action": "create_folder",
+                "args": {"path": {"kind": "path", "expected": TARGET, "case_insensitive": rule_ci}}}
+    for value in (r"C:\Users\Asus\desktop\MEI_HARNESS_ABC123", "desktop\\MEI_HARNESS_ABC123"):
+        s = score_attempts([attempt("executed", {"path": value}, action="create_folder", result_success=True)],
+                           expected)
+        assert s["first_attempt"]["args"]["path"]["correct"] is correct, value
+
+
 def test_null_is_dir_counts_as_missing():
     s = score_attempts([attempt("executed", {"path": TARGET, "is_dir": None}, result_success=True)], FILE)
     assert s["first_attempt"]["args"]["is_dir"] == {"present": False, "correct": True}

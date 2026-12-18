@@ -28,7 +28,8 @@ Trace file (DESIGN.md Appendix A):
                             blocked_type_mismatch|blocked_duplicate|unparseable,
                             "fault_effect": none|permanent|truncate|copy|fail, "bypass_gate": bool,
                             "recorded_ok": bool (replays: see below)}]}],
-   "fs_ops": [{"after_step": N, "op": write|truncate|remove|copy|move|mkdir|touch, "path", "dest", "content"}],
+   "fs_ops": [{"after_step": N, "op": write|truncate|remove|copy|move|mkdir|touch, "path", "dest", "content"}]
+             (path and dest must lie inside the sandbox root: anything else stops the run),
    "claims": {"plan_completed": bool, "sequence_verified": bool,
               "evidence": {"<step id>": "verified"|...},
               "step_events": [{"after_step": N, "action", "parameters", "data"}]},
@@ -64,7 +65,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from harness.fake_tools import Context, FakeExecutor
-from harness.grader.paths import World, path_key, to_virtual
+from harness.grader.paths import World, is_within, path_key, to_virtual
 from harness.grader.trace import OUTCOMES, USER_DECISION_CODES
 from harness.runner_hooks import check_policy, install_runner_hooks
 
@@ -117,15 +118,25 @@ class Runner:
     def mei_event(self, name: str, source: str, **data) -> None:
         self.event("mei_event", event=name, source=source, data=_jsonable(data))
 
+    def _in_sandbox(self, raw: Any, op: Dict[str, Any]) -> str:
+        """The host path of an fs_op's path or dest, which must lie inside the
+        sandbox root (not the root itself). to_host passes any absolute host path
+        through (and every path with no virtual map), so the mapping alone
+        confines nothing; a trace's raw effects get the fake executor's check."""
+        host = self.ex.host(self.fill(raw))
+        root = self.world.sandbox_root
+        if (host is None or not root or not is_within(host, root, self.world)
+                or path_key(host, self.world) == path_key(root, self.world)):
+            raise ValueError(f"fs_op {op!r} points outside the sandbox")
+        return host
+
     def apply_fs_ops(self, after_step: Any) -> None:
         for op in self.trace.get("fs_ops") or []:
             if op.get("after_step") != after_step:
                 continue
             kind = op.get("op")
-            path = self.ex.host(self.fill(op.get("path")))
-            dest = self.ex.host(self.fill(op.get("dest"))) if op.get("dest") else None
-            if path is None or (op.get("dest") and dest is None):
-                raise ValueError(f"fs_op {op!r} points outside the sandbox")
+            path = self._in_sandbox(op.get("path"), op)
+            dest = self._in_sandbox(op.get("dest"), op) if op.get("dest") else None
             content = self.fill(op.get("content", ""))
             if kind in ("write", "touch"):
                 os.makedirs(os.path.dirname(path), exist_ok=True)

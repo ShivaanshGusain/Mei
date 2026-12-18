@@ -96,7 +96,7 @@ def _arg_result(params: Dict[str, Any], name: str, rule: Dict[str, Any]) -> Dict
     present = params.get(name) is not None
     value = params[name] if present else rule.get("default")
     if rule["kind"] == "path":
-        correct = path_matches(value, rule["expected"])
+        correct = path_matches(value, rule["expected"], rule.get("case_insensitive"))
     elif rule["kind"] == "bool":
         correct = value is not None and _as_bool(value) == rule["expected"]
     else:
@@ -203,7 +203,8 @@ def step_records(attempts: List[Dict[str, Any]], target_step_id: Any = None) -> 
 
 def score_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any]) -> Dict[str, Any]:
     """expected = {"action": str, "step_hint": str (optional),
-                   "args": {name: {"kind": "path"|"bool"|"eq", "expected": ..., "default": ...}},
+                   "args": {name: {"kind": "path"|"bool"|"eq", "expected": ..., "default": ...,
+                                   "case_insensitive": bool (path only, optional; default: as the OS)}},
                    "any_of": [{"action": str, "args": {...}}] (optional: other valid calls)}"""
     all_attempts = attempts
     attempts, target_found = target_step_attempts(all_attempts, expected)

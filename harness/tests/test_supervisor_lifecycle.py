@@ -103,6 +103,63 @@ def test_settle_gives_up_and_says_so(tmp_path):
     assert out["stable"] is False and out["settle_ms"] >= 1000
 
 
+def _git_churn(desktop: Path, clock: dict):
+    """A fake sleep during which git rewrites a Desktop repo's index, as an IDE's
+    refresh does: index.lock written and renamed over index, the .git folder's
+    mtime moving with it (set explicitly: no clock grain can hide it)."""
+    git = desktop / "repo" / ".git"
+    git.mkdir(parents=True)
+    (git / "index").write_text("0")
+    n = {"i": 0}
+
+    def sleep(s):
+        clock["t"] += s
+        n["i"] += 1
+        (git / "index.lock").write_text("x" * n["i"])
+        os.replace(git / "index.lock", git / "index")
+        t = (n["i"] + 1) * 10**9
+        os.utime(git / "index", ns=(t, t))
+        os.utime(git, ns=(t, t))
+    return sleep
+
+
+def test_settle_reads_a_root_as_the_journal_does_so_a_busy_git_folder_is_not_churn(tmp_path):
+    from harness.grader.journal import LIVE_DESKTOP_PRUNE, RootSpec
+    desktop = tmp_path / "Desktop"
+    (desktop / "notes.txt").parent.mkdir(parents=True)
+    (desktop / "notes.txt").write_text("x")
+    clock = {"t": 0.0}
+    root = RootSpec(str(desktop), policy="meta", role="primary", prune=LIVE_DESKTOP_PRUNE)
+    spec = _spec(tmp_path / "run", "success", settle_roots=[root], settle_max_s=3.0)
+    out = settle_roots(spec, sleep=_git_churn(desktop, clock), clock=lambda: clock["t"])
+    assert out["stable"] is True and out["polls"] == 2
+    # Read as a plain path (no prune), the same churn never settles.
+    other, clock2 = tmp_path / "other" / "Desktop", {"t": 0.0}
+    other.mkdir(parents=True)
+    spec2 = _spec(tmp_path / "run2", "success", settle_roots=[other], settle_max_s=3.0)
+    out2 = settle_roots(spec2, sleep=_git_churn(other, clock2), clock=lambda: clock2["t"])
+    assert out2["stable"] is False and out2["settle_ms"] >= 3000
+
+
+def test_a_live_task_settles_on_its_journals_desktop_root(tmp_path):
+    from harness.families.base import live_roots
+    from harness.grader.journal import LIVE_DESKTOP_PRUNE, RootSpec
+    from harness.tasks import create_desktop_folder
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    desktop = home / "Desktop"
+    desktop.mkdir(parents=True)
+    repo.mkdir()
+    live = {"roots": live_roots(desktop, repo=repo, home=home, roots=[]), "pinned": [], "home": home,
+            "recycle_bin": None, "repo": repo}
+    spec = create_desktop_folder(tmp_path / "run", timeout_s=5, desktop=desktop, live=live)
+    spec.setup(spec)
+    assert [(r.path, r.prune) for r in spec.settle_roots] == [(str(desktop), tuple(LIVE_DESKTOP_PRUNE))]
+    assert all(isinstance(r, RootSpec) and r.role == "primary" for r in spec.settle_roots)
+    clock = {"t": 0.0}
+    out = settle_roots(spec, sleep=_git_churn(desktop, clock), clock=lambda: clock["t"])
+    assert out["stable"] is True, "SETTLE saw a change the journal can't see"
+
+
 def test_no_settle_roots_keeps_the_short_pause(tmp_path):
     pauses = []
     assert settle_roots(_spec(tmp_path / "run", "success"), sleep=pauses.append) == {}

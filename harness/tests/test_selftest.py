@@ -4,7 +4,8 @@ Criteria (harness/selftest.py): every reference and alternate accepted; every
 planted fault caught for its declared reason by exactly its declared
 components; ablation (each component catches a fault alone; every fault is
 clean); the three sanitized recorded runs replay to their recorded state
-verdict, the false success to false_done with its labelled reasons. The judge
+verdict, the false success to false_done with its labelled reasons; each
+legacy run's own verdict agrees with the grade's state check. The judge
 itself is tested on grades that should be rejected.
 """
 from __future__ import annotations
@@ -104,6 +105,17 @@ def test_judge_rejects_a_missed_fault_and_a_rejected_alternate():
     alt = {"family": "f", "name": "alt", "kind": "alternate", "expect": {"verdict": "pass", "outcome": "correct"}}
     assert judge(alt, _grade(verdict="pass", outcome="correct"))["ok"]
     assert not judge(alt, _grade(verdict="fail", reasons=["schema_unknown_param"], calls=False))["ok"]
+
+
+def test_a_legacy_verdict_that_disagrees_with_the_grades_state_is_a_problem():
+    from harness.selftest import legacy_agreement
+    fam = FAMILIES["create_desktop_folder"]
+    run = {"grade": _grade(verdict="pass", outcome="correct"), "legacy_verdict": "fail"}
+    assert "legacy verdict fail" in legacy_agreement(fam, run)
+    assert legacy_agreement(fam, {**run, "legacy_verdict": "pass"}) is None
+    assert legacy_agreement(fam, {"grade": _grade(state=False), "legacy_verdict": "fail"}) is None
+    assert "state check is failed" in legacy_agreement(fam, {"grade": _grade(state=False), "legacy_verdict": "pass"})
+    assert legacy_agreement(fam, {"grade": {}, "legacy_verdict": "pass"}) is None
 
 
 def test_ablation_needs_a_lone_catch_for_every_component():

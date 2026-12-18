@@ -18,6 +18,9 @@ under the supervisor, and the grade is judged against what the trace declares:
   4. the sanitized recorded runs (harness/tests/fixtures/recorded) replay to
      their recorded state verdict, the false success to false_done, with its
      labelled reasons (harness/regrade_labels.json).
+For a legacy family the run's legacy verdict (its own verifier) must also
+agree with the grade's state check: both judge the same target, so a
+disagreement is a bug in one of them (e.g. a case-sensitive verifier).
 The report goes to <out>/<stamp>_selftest.json; the exit code is 0 only if
 everything holds. Passing proves the planted fault classes are detected, not
 that unknown ones are (the recorded false successes and a hand check of the
@@ -29,8 +32,19 @@ Windows only:
   --schemas  the source's tool schemas (AST), the live executor's registered
              schemas (a dump from Mei's own get_executor) and the pinned
              contract must agree (W3).
-(--executor, the traces through Mei's real executor and guardrails inside the
-sandbox, needs the sandbox environment profile: Phase 1b-07.)
+
+Deferred to Phase 1b-07 (a recorded deviation: the critique put it in 1b-06):
+  --executor  every trace attempt through Mei's real get_executor()
+             .execute_single_action, with the real --tool-record and
+             --confirm-policy hooks, guardrails, gate and send2trash, inside the
+             NTFS sandbox, events through Mei's EventBus; grades must equal
+             mock mode's. Traces with a fault_effect or bypass_gate are left
+             out. It waits for the sandbox environment profile (USERPROFILE):
+             without it a home-relative path ('Desktop\\{id}', the relative and
+             letter-case alternates) resolves into the real home, so only
+             absolute-path traces could run, and those must still be refused
+             before Mei sees any path outside the sandbox. Case-only renames are
+             tested there (they are left out of the Linux parity test).
 """
 from __future__ import annotations
 
@@ -122,6 +136,18 @@ def judge(trace: Dict[str, Any], grade: Dict[str, Any]) -> Dict[str, Any]:
             "ablated_accepted": ablated}
 
 
+def legacy_agreement(family: Family, run: Dict[str, Any]) -> Optional[str]:
+    """A legacy family's own verdict against the grade's state check (None: they
+    agree, or there is nothing to compare)."""
+    state_ok = ((run.get("grade") or {}).get("state") or {}).get("ok")
+    legacy = run.get("legacy_verdict")
+    if family.legacy is None or state_ok is None or legacy not in ("pass", "fail"):
+        return None
+    if (legacy == "pass") != bool(state_ok):
+        return f"legacy verdict {legacy} but the grade's state check is {'ok' if state_ok else 'failed'}"
+    return None
+
+
 def ablation(judged: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """Criterion 3 across the suite: each component catches a fault alone."""
     faults = [j for j in judged if j["kind"] in ("fault", "extra")]
@@ -197,6 +223,10 @@ def selftest(families: Optional[Sequence[str]] = None, work: Optional[Path] = No
             if run["execution_status"] != "completed":
                 j["ok"] = False
                 j["problems"].append(f"run {run['execution_status']}: {run['errors']}")
+            disagreement = legacy_agreement(fam, run)
+            if disagreement:
+                j["ok"] = False
+                j["problems"].append(disagreement)
             judged.append(j)
     abl = ablation(judged)
     rec = recorded_check(work, sandbox_root) if recorded else []

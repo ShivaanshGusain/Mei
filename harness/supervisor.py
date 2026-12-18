@@ -23,7 +23,8 @@ Key invariants enforced here:
     then comes at CLEANUP, as before 1b.
   - SETTLE polls the task's settle roots until two reads 200 ms apart agree
     (at most settle_max_s) instead of a fixed pause; settle_ms, and whether
-    they were still changing, are recorded.
+    they were still changing, are recorded. A graded task settles on its
+    journal's primary roots, read as the journal reads them (depth, prune).
   - Evidence paths are absolute, so a summary points at them from anywhere.
 
 Phase 1b grading (a spec with a world; harness/grader). PREPARE runs the
@@ -75,9 +76,11 @@ class TaskSpec:
     side_effects: Optional[Callable[["TaskSpec"], dict]] = None
     # Phase 1b lifecycle. verify_live: check while the runner's tree still runs
     # (kill at CLEANUP); default: kill first. settle_roots: folders whose
-    # metadata must stop changing before VERIFY (the primary roots).
+    # metadata must stop changing before VERIFY (the primary roots): a path, or
+    # a harness.grader.journal.RootSpec read with its own depth and prune (a
+    # graded task passes its journal's primary roots).
     verify_live: bool = False
-    settle_roots: List[Path] = field(default_factory=list)
+    settle_roots: List[Any] = field(default_factory=list)
     settle_max_s: float = SETTLE_MAX_S
     # Phase 1b grading (module docstring). world: harness.grader.paths.World;
     # journal: harness.grader.journal.Journal; grader(spec, execution_status)
@@ -168,12 +171,16 @@ def settle_roots(spec: TaskSpec, sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
     """Wait until the settle roots' metadata is the same on two reads
     SETTLE_POLL_S apart, for at most spec.settle_max_s; without roots, the
-    short fixed pause. {"settle_ms", "stable", "polls"} (empty without roots)."""
+    short fixed pause. {"settle_ms", "stable", "polls"} (empty without roots).
+    A RootSpec root keeps its depth and prune (the live Desktop's .git,
+    node_modules, .venv and __pycache__ are not read, as the journal doesn't);
+    a plain path is read as a meta root."""
     if not spec.settle_roots:
         sleep(SETTLE_PAUSE_S)
         return {}
     from .grader.journal import RootSpec, settle
-    roots = [RootSpec(str(p), policy="meta", role="primary") for p in spec.settle_roots]
+    roots = [p if isinstance(p, RootSpec) else RootSpec(str(p), policy="meta", role="primary")
+             for p in spec.settle_roots]
     return settle(roots, case_insensitive=os.name == "nt", poll_s=SETTLE_POLL_S, max_s=spec.settle_max_s,
                   clock=clock, sleep=sleep)
 
