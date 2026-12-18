@@ -105,16 +105,25 @@ def _arg_result(params: Dict[str, Any], name: str, rule: Dict[str, Any]) -> Dict
 
 
 def score_call(call: Dict[str, Any], expected: Dict[str, Any]) -> Dict[str, Any]:
+    """expected may list other valid calls in "any_of" ([{"action", "args"}]; Phase 1b):
+    a call matching one of them is correct too, and its tool name counts as
+    right. "args" always reports the main expected call's arguments."""
     params = call.get("parameters") if isinstance(call.get("parameters"), dict) else {}
     args = {name: _arg_result(params, name, rule) for name, rule in expected["args"].items()}
     tool_ok = names_expected_tool(call, expected["action"])
+    correct = tool_ok and all(a["correct"] for a in args.values())
+    for alt in expected.get("any_of") or []:
+        alt_tool = names_expected_tool(call, alt["action"])
+        tool_ok = tool_ok or alt_tool
+        if alt_tool and all(_arg_result(params, n, r)["correct"] for n, r in (alt.get("args") or {}).items()):
+            correct = True
     return {
         "action": call.get("action"),
         "effective_action": effective_action(call),
         "outcome": call.get("outcome"),
         "tool_name_correct": tool_ok,
         "args": args,
-        "call_correct": tool_ok and all(a["correct"] for a in args.values()),
+        "call_correct": correct,
     }
 
 
@@ -144,7 +153,8 @@ def target_step_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any
     def step_has(sid, pred) -> bool:
         return any(pred(a) for a in attempts if a.get("step_id") == sid)
 
-    names_tool = lambda a: names_expected_tool(a, expected["action"])
+    tools = [expected["action"]] + [alt["action"] for alt in expected.get("any_of") or []]
+    names_tool = lambda a: any(names_expected_tool(a, t) for t in tools)
     hint = (expected.get("step_hint") or "").lower()
     hinted = [s for s in order
               if hint and step_has(s, lambda a: hint in str(a.get("step_description") or "").lower())]
@@ -193,7 +203,8 @@ def step_records(attempts: List[Dict[str, Any]], target_step_id: Any = None) -> 
 
 def score_attempts(attempts: List[Dict[str, Any]], expected: Dict[str, Any]) -> Dict[str, Any]:
     """expected = {"action": str, "step_hint": str (optional),
-                   "args": {name: {"kind": "path"|"bool"|"eq", "expected": ..., "default": ...}}}"""
+                   "args": {name: {"kind": "path"|"bool"|"eq", "expected": ..., "default": ...}},
+                   "any_of": [{"action": str, "args": {...}}] (optional: other valid calls)}"""
     all_attempts = attempts
     attempts, target_found = target_step_attempts(all_attempts, expected)
     outcomes: Dict[str, int] = {}

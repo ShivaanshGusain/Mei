@@ -2,9 +2,17 @@
 
     python -m harness.run --task create_desktop_folder [--repeat N] [--timeout S]
                           [--grammar per_tool|name_only|off]
+                          [--mode real|mock] [--env live|sandbox] [--trace PATH]
 
 Each attempt gets its own folder under harness_runs/ holding runner.log,
-events.jsonl, self_report.json and result.json.
+events.jsonl, self_report.json and result.json; since Phase 1b also
+world.json, journal.json, grade.json, tool_calls.jsonl and tool_schemas.json.
+--mode mock replays the family's trace (default: its reference) in the
+sandbox with no models (harness/trace_runner.py); it runs on Linux too.
+
+The batch summary keeps every key it had, with the same meaning; Phase 1b adds
+"grader" (harness/grader/report.py batch_summary), "runs" (one entry per run)
+and "mei_env" (the MEI_* variables this shell passes to the runner).
 """
 from __future__ import annotations
 
@@ -16,9 +24,10 @@ from pathlib import Path
 
 from Mei.security.tool_policy import shell_enabled
 
+from .families.base import mei_env_of
 from .scoring import summarize
 from .supervisor import run_task
-from .tasks import REPO_ROOT, TASKS
+from .tasks import ENVS, MODES, REPO_ROOT, TASKS
 
 
 def llm_env(environ=None) -> dict:
@@ -27,6 +36,37 @@ def llm_env(environ=None) -> dict:
     each run's LLM_LOADED event."""
     env = os.environ if environ is None else environ
     return {k: v for k, v in sorted(env.items()) if k.startswith("MEI_INTENT_") or k == "MEI_LLM_VERBOSE"}
+
+
+def _load_grade(run_dir: Path) -> dict:
+    try:
+        return json.loads((Path(run_dir) / "grade.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def grader_summary(results, run_dirs, env=None) -> dict:
+    """The summary's Phase 1b keys: "grader" (the batch block) and "runs" (one
+    entry per graded run). Empty when no run was graded."""
+    from .grader.report import batch_summary, run_entry
+    pairs = [(r, d, _load_grade(d)) for r, d in zip(results, run_dirs)]
+    graded = [(r, d, g) for r, d, g in pairs if g]
+    if not graded:
+        return {}
+    grades = [g for _, _, g in graded]
+    fingerprints = [(g.get("prompt_states") or {}).get("fingerprints") or [] for g in grades]
+    profile = env or next((g.get("env") for g in grades if g.get("env")), None)
+    runs = []
+    for r, d, g in graded:
+        d = Path(d).absolute()
+        runs.append(run_entry(g, run_dir=str(d), command=getattr(r, "command", None),
+                              task_verdict=r.task_verdict, classification=r.classification,
+                              execution_status=r.execution_status,
+                              evidence={name: str(d / f) for name, f in (("grade", "grade.json"),
+                                                                        ("journal", "journal.json"),
+                                                                        ("events", "events.jsonl"))
+                                        if (d / f).exists()}))
+    return {"grader": batch_summary(grades, fingerprints, profile=profile), "runs": runs}
 
 
 def main() -> None:
@@ -39,20 +79,31 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "harness_runs")
     parser.add_argument("--grammar", choices=["per_tool", "name_only", "off"], default=None,
                         help="tool-call grammar for Mei (MEI_TOOL_GRAMMAR); default: Mei's own default")
+    parser.add_argument("--mode", choices=MODES, default="real",
+                        help="real: Mei with its models; mock: the family's trace, no models")
+    parser.add_argument("--env", choices=ENVS, default=None,
+                        help="default: the family's (legacy families: live); mock runs in the sandbox")
+    parser.add_argument("--trace", type=Path, default=None, help="mock: the trace to replay (default: reference)")
     args = parser.parse_args()
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    results = []
+    results, run_dirs = [], []
     for i in range(1, args.repeat + 1):
         run_dir = args.out / f"{stamp}_{args.task}_{i:02d}"
+        extra = {k: v for k, v in (("mode", args.mode), ("env", args.env), ("trace", args.trace)) if v is not None}
         spec = TASKS[args.task](run_dir, timeout_s=args.timeout, memory=args.memory,
-                                grammar=args.grammar)
+                                grammar=args.grammar, slot=i, **extra)
         print(f"[harness] {args.task} #{i}/{args.repeat} -> {run_dir}")
         result = run_task(spec)
         results.append(result)
+        run_dirs.append(run_dir)
         print(f"[harness]   status={result.execution_status} verdict={result.task_verdict} "
               f"self_report={result.self_report} -> {result.classification} "
               f"({result.duration_s}s)")
+        grade = getattr(result, "grade", None) or {}
+        if grade:
+            print(f"[harness]   grade={grade.get('verdict')} outcome={grade.get('outcome')} "
+                  f"reasons={','.join(grade.get('reasons') or []) or '-'}")
         for err in result.errors:
             print(f"[harness]   error: {err}")
         for stray in result.side_effects.get("strays", []):
@@ -80,7 +131,10 @@ def main() -> None:
         # by their --out folder name.
         "llm_env": llm_env(),
         "call_metrics": summarize([r.call_scores for r in results]),
+        # Phase 1b: every MEI_* the runner inherits from this shell (hermeticity, F8).
+        "mei_env": mei_env_of(os.environ),
     }
+    summary.update(grader_summary(results, run_dirs, args.env))
     (args.out / f"{stamp}_{args.task}_summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8")
     print(f"[harness] {passed}/{len(results)} passed")

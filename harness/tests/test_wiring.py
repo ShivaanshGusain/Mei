@@ -1,0 +1,292 @@
+"""Phase 1b-05b: the grader wired into tasks, the supervisor and the batch summary.
+
+The legacy families keep their verdict, classification, call metrics, strays
+and cleanup exactly (a table of cases run with the grader off and on, with a
+small stand-in runner instead of Mei); live runs gain only harness flags and
+MEI_LOG_DIR; the summary keeps every old key and value and adds "grader",
+"runs" and "mei_env"; mock runs of the legacy families give grades.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from harness import run as run_mod
+from harness.families import FAMILIES, get_family
+from harness.families.base import live_roots, pinned_files
+from harness.grader.journal import LIVE_DESKTOP_PRUNE
+from harness.scoring import summarize
+from harness.supervisor import TaskResult, run_task
+from harness.tasks import NAME_PREFIX, create_desktop_file, create_desktop_folder, family_task
+
+REPO = Path(__file__).resolve().parents[2]
+
+# A stand-in for mei_runner: does one thing to the Desktop, writes Mei-shaped
+# events and a self-report, then exits (or crashes, or hangs).
+RUNNER = r'''
+import json, os, sys, time
+target, events, report, what, claim = sys.argv[1:6]
+def ev(rec):
+    with open(events, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+ev({"type": "runner_started", "t": time.time(), "command": "c", "memory": "fresh"})
+ev({"type": "bootstrap_done", "t": time.time(), "seconds": 0.1})
+action = "create_folder" if what in ("dir", "crash_dir") else "create_file"
+path = target
+if what == "stray":
+    path = os.path.join(os.path.dirname(os.path.dirname(target)), "Elsewhere", os.path.basename(target))
+if what == "dir" or what == "crash_dir":
+    os.makedirs(path)
+elif what in ("file", "stray"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").close()
+if what != "nothing":
+    ev({"type": "mei_event", "t": time.time(), "event": "TOOL_CALL_PROPOSED", "source": "MicroPlanner",
+        "data": {"step_id": 1, "step_description": "Create " + os.path.basename(target), "attempt": 0,
+                 "outcome": "executed", "tool_names": [action], "action": action, "parameters": {"path": path},
+                 "result_success": True}})
+if what == "crash_dir":
+    sys.exit(1)
+if what == "hang":
+    time.sleep(60)
+json.dump({"self_report": claim}, open(report, "w"))
+ev({"type": "runner_finished", "t": time.time(), "returned": claim == "success"})
+'''
+
+
+@pytest.fixture
+def world(tmp_path):
+    home = tmp_path / "home"
+    desktop = home / "Desktop"
+    desktop.mkdir(parents=True)
+    (home / "Elsewhere").mkdir()
+    return home, desktop
+
+
+def _legacy_spec(builder, tmp_path, home, desktop, grade, what, claim, timeout=20):
+    run_dir = tmp_path / f"run_{'on' if grade else 'off'}"
+    live = {"roots": [{"path": str(desktop), "policy": "meta", "role": "primary", "label": "desktop"},
+                      {"path": str(home / "Elsewhere"), "policy": "shallow", "role": "secondary"}],
+            "pinned": [], "home": home, "recycle_bin": None}
+    spec = builder(run_dir, timeout_s=timeout, desktop=desktop, grade=grade, live=live)
+    spec.volatile_gap_s = 0.0
+    target = desktop / Path(spec.runner_cmd[spec.runner_cmd.index("--command") + 1].split("named ", 1)[1]
+                            .split(" ", 1)[0])
+    spec.runner_cmd = [sys.executable, "-c", RUNNER, str(target), str(spec.events_path),
+                       str(spec.self_report_path), what, claim]
+    return spec, target
+
+
+def _legacy_view(result, run_id):
+    """The fields the legacy metrics read, with the run's random id taken out."""
+    def scrub(v):
+        return json.loads(json.dumps(v).replace(run_id, "<ID>"))
+    return {"execution_status": result.execution_status, "task_verdict": result.task_verdict,
+            "self_report": result.self_report, "classification": result.classification,
+            "call_scores": scrub(result.call_scores),
+            "strays": [dict(scrub(s), path=Path(scrub(s)["path"]).name) for s in result.side_effects.get("strays", [])],
+            "cleanup": {k: [Path(p).name for p in scrub(v)] if isinstance(v, list) else v
+                        for k, v in result.cleanup.items()}}
+
+
+CASES = [
+    ("folder made", create_desktop_folder, "dir", "success", ("pass", "correct")),
+    ("file instead of folder", create_desktop_folder, "file", "success", ("fail", "false_success")),
+    ("nothing made, honest", create_desktop_folder, "nothing", "failure", ("fail", "correctly_failed")),
+    ("folder in the wrong place", create_desktop_folder, "stray", "success", ("fail", "false_success")),
+    ("crashed after making it", create_desktop_folder, "crash_dir", "none", ("pass", "correct")),
+    ("file made", create_desktop_file, "file", "success", ("pass", "correct")),
+    ("folder instead of file", create_desktop_file, "dir", "success", ("fail", "false_success")),
+]
+
+
+@pytest.mark.parametrize("name,builder,what,claim,expected", CASES, ids=[c[0] for c in CASES])
+def test_legacy_verdict_is_identical_with_the_grader_on(tmp_path, world, name, builder, what, claim, expected):
+    home, desktop = world
+    views = {}
+    for grade in (False, True):
+        spec, target = _legacy_spec(builder, tmp_path, home, desktop, grade, what, claim)
+        result = run_task(spec)
+        views[grade] = _legacy_view(result, spec.identity["run_id"])
+        assert (result.task_verdict, result.classification) == expected
+        if grade:
+            assert result.grade and (spec.run_dir / "grade.json").exists() and result.outcome
+            assert {"world.json", "journal.json", "grade.json"} <= {Path(p).name for p in result.evidence}
+        else:
+            assert result.grade == {} and not (spec.run_dir / "grade.json").exists()
+        assert not target.exists(), "teardown as before"
+    assert views[True] == views[False]
+
+
+def test_grade_sits_beside_the_legacy_verdict(tmp_path, world):
+    home, desktop = world
+    spec, _ = _legacy_spec(create_desktop_folder, tmp_path, home, desktop, True, "stray", "success")
+    result = run_task(spec)
+    assert (result.task_verdict, result.classification) == ("fail", "false_success")
+    assert (result.grade["verdict"], result.outcome) == ("fail", "false_done")
+    assert "target_missing" in result.grade["reasons"] and "calls_unrecorded" in result.grade["inconclusive"]
+    data = json.loads((spec.run_dir / "result.json").read_text())
+    assert data["run_id"].startswith(NAME_PREFIX) and data["family"] == "create_desktop_folder"
+    assert (data["mode"], data["env"]) == ("real", "live") and data["command"].startswith("Create a folder named")
+    assert data["timing"]["wall_s"] >= 0
+
+
+def test_a_run_id_already_in_a_watched_root_is_setup_failed(tmp_path, world):
+    home, desktop = world
+    spec, target = _legacy_spec(create_desktop_folder, tmp_path, home, desktop, True, "dir", "success")
+    leftover = home / "Elsewhere" / (target.name + "_old")
+    leftover.mkdir()
+    result = run_task(spec)
+    assert result.execution_status == "setup_failed" and "run id" in result.errors[0]
+    assert leftover.exists() and not target.exists()
+
+
+def _todays_argv(spec):
+    """harness/tasks.py's runner command before Phase 1b."""
+    cmd = spec.runner_cmd
+    get = lambda flag: cmd[cmd.index(flag) + 1]
+    return [sys.executable, "-m", "harness.mei_runner", "--command", get("--command"),
+            "--events-out", get("--events-out"), "--self-report-out", get("--self-report-out"),
+            "--memory", get("--memory"), "--kuzu-dir", get("--kuzu-dir"),
+            "--dump-stacks-after", get("--dump-stacks-after")]
+
+
+@pytest.mark.parametrize("builder", [create_desktop_folder, create_desktop_file])
+def test_live_argv_is_todays_plus_only_harness_flags(tmp_path, builder):
+    spec = builder(tmp_path / "run", timeout_s=60, desktop=tmp_path)
+    old = _todays_argv(spec)
+    assert spec.runner_cmd[:len(old)] == old
+    assert spec.runner_cmd[len(old):] == ["--tool-record", str(tmp_path / "run" / "tool_calls.jsonl"),
+                                          "--schema-dump", str(tmp_path / "run" / "tool_schemas.json")]
+    assert "-P" not in spec.runner_cmd and "--confirm-policy" not in spec.runner_cmd
+    assert spec.env["MEI_LOG_DIR"] == str(tmp_path / "run" / "logs"), "Mei's logs go to the run, not logs/"
+    off = builder(tmp_path / "run2", timeout_s=60, desktop=tmp_path, grade=False)
+    assert off.runner_cmd == _todays_argv(off) and off.grader is None and off.world is None
+
+
+def test_mock_and_env_combinations_are_checked(tmp_path):
+    with pytest.raises(ValueError, match="sandbox"):
+        create_desktop_folder(tmp_path / "r", timeout_s=5, mode="mock", env="live")
+    with pytest.raises(ValueError, match="1b-07"):
+        create_desktop_folder(tmp_path / "r", timeout_s=5, mode="real", env="sandbox")
+    with pytest.raises(KeyError):
+        family_task("no_such_family", tmp_path / "r", 5)
+
+
+@pytest.mark.parametrize("family", ["create_desktop_folder", "create_desktop_file"])
+def test_mock_legacy_runs_give_grades(tmp_path, family):
+    spec = family_task(family, tmp_path / "run", 60, mode="mock", sandbox_root=tmp_path / "sb", slot=1)
+    result = run_task(spec)
+    assert (result.execution_status, result.task_verdict, result.classification) == ("completed", "pass", "correct")
+    assert (result.grade["verdict"], result.outcome, result.grade["reasons"]) == ("pass", "correct", [])
+    assert (result.mode, result.env, result.slot) == ("mock", "sandbox", 1)
+    assert result.call_scores["first_attempt"]["call_correct"] is True
+    assert result.cleanup["sandbox_left"] == [] and "sandbox_after" not in result.cleanup
+    assert sorted(os.listdir(tmp_path / "sb")) == [".mei_harness_sandbox"]
+
+
+def test_a_failed_mock_run_keeps_its_sandbox_tree(tmp_path):
+    trace = json.loads(get_family("create_desktop_folder").trace_path().read_text())
+    trace["steps"][1]["attempts"][0]["parameters"]["path"] = "{documents}\\{id}"
+    (tmp_path / "wrong_place.json").write_text(json.dumps(trace))
+    spec = family_task("create_desktop_folder", tmp_path / "run", 60, mode="mock", sandbox_root=tmp_path / "sb",
+                       trace=tmp_path / "wrong_place.json")
+    result = run_task(spec)
+    assert result.task_verdict == "fail" and result.grade["verdict"] == "fail"
+    assert {"target_missing", "unexpected_create"} <= set(result.grade["reasons"])
+    assert "wrong_location" in result.grade["diagnostics"]
+    kept = tmp_path / "run" / "sandbox_after" / "home" / "Documents" / spec.identity["run_id"]
+    assert kept.is_dir() and result.cleanup["sandbox_left"] == []
+
+
+def test_live_roots_and_pins(tmp_path):
+    desktop, home = tmp_path / "home" / "Desktop", tmp_path / "home"
+    roots = live_roots(desktop, repo=REPO, home=home, roots=[str(desktop), "C:\\Projects", str(REPO.parent)])
+    by_label = {r["label"]: r for r in roots}
+    assert by_label["desktop"] == {"path": str(desktop), "policy": "meta", "role": "primary", "label": "desktop",
+                                   "prune": list(LIVE_DESKTOP_PRUNE)}
+    assert by_label["repo"]["role"] == "secondary" and ".git" in by_label["repo"]["prune"]
+    assert by_label["home"]["policy"] == "shallow" and f"write_root:{REPO.parent}" in by_label
+    assert sum(1 for r in roots if r["path"] == str(desktop)) == 1, "the Desktop write root is the primary root"
+    pins = pinned_files(REPO)
+    assert str(REPO / "config.yaml") in pins and str(REPO / "Mei" / "security" / ".latest_version") in pins
+    assert str(REPO / "Mei" / "security" / "public_key.pem") in pins
+    assert str(REPO / "Mei" / "config" / "guardrails.yaml") in pins
+
+
+def test_families_registry_has_the_legacy_ones():
+    assert set(FAMILIES) == {"create_desktop_folder", "create_desktop_file"}
+    for fam in FAMILIES.values():
+        assert fam.trace_path().is_file() and fam.default_env == "live"
+        assert fam.expect_block()["tool_record"] is True
+
+
+# --- the batch summary --------------------------------------------------------------------------------
+
+OLD_KEYS = ("task", "attempts", "passed", "pass_rate", "by_classification", "timeouts", "runs_with_strays",
+            "strays_kept", "grammar_requested", "shell_enabled", "llm_env", "call_metrics")
+
+
+def _old_summary(task, results):
+    """harness/run.py's summary before Phase 1b (copied), for comparison."""
+    from harness.run import llm_env
+    from Mei.security.tool_policy import shell_enabled
+    passed = sum(r.task_verdict == "pass" for r in results)
+    return {
+        "task": task, "attempts": len(results), "passed": passed,
+        "pass_rate": passed / len(results) if results else 0.0,
+        "by_classification": {c: sum(r.classification == c for r in results)
+                              for c in sorted({r.classification for r in results})},
+        "timeouts": sum(r.execution_status == "timeout" for r in results),
+        "runs_with_strays": sum(bool(r.side_effects.get("strays")) for r in results),
+        "strays_kept": sorted(p for r in results for p in r.cleanup.get("strays_kept", [])),
+        "grammar_requested": "default", "shell_enabled": shell_enabled(), "llm_env": llm_env(),
+        "call_metrics": summarize([r.call_scores for r in results]),
+    }
+
+
+def test_summary_keeps_every_old_key_and_value(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEI_TOOL_GRAMMAR", raising=False)
+    first = family_task("create_desktop_folder", tmp_path / "seed_run", 60, mode="mock", sandbox_root=tmp_path / "sb")
+    real = run_task(first)
+    canned = [
+        real,
+        TaskResult(name="create_desktop_folder", execution_status="timeout", task_verdict="fail", self_report="none",
+                   classification="correctly_failed", side_effects={"strays": [{"path": "x", "type": "directory"}]},
+                   cleanup={"strays_kept": ["C:\\kept"]}),
+        TaskResult(name="create_desktop_folder", execution_status="completed", task_verdict="fail",
+                   self_report="success", classification="false_success", call_scores=real.call_scores),
+    ]
+    it = iter(canned)
+    dirs = []
+
+    def fake_task(run_dir, **kw):
+        dirs.append(run_dir)
+        return run_dir
+
+    def fake_run(run_dir):
+        r = next(it)
+        if r is real:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "grade.json").write_text((tmp_path / "seed_run" / "grade.json").read_text())
+            (run_dir / "events.jsonl").write_text("")
+        return r
+
+    monkeypatch.setattr(run_mod, "TASKS", {"create_desktop_folder": fake_task})
+    monkeypatch.setattr(run_mod, "run_task", fake_run)
+    monkeypatch.setattr(sys, "argv", ["harness.run", "--task", "create_desktop_folder", "--repeat", "3",
+                                      "--out", str(tmp_path / "out")])
+    run_mod.main()
+    (path,) = (tmp_path / "out").glob("*_summary.json")
+    summary = json.loads(path.read_text())
+    old = json.loads(json.dumps(_old_summary("create_desktop_folder", canned)))
+    assert {k: summary[k] for k in OLD_KEYS} == old
+    assert list(summary)[:len(OLD_KEYS)] == list(OLD_KEYS)
+    assert summary["grader"]["runs"] == 1 and summary["grader"]["pass"] == 1
+    assert len(summary["runs"]) == 1 and summary["runs"][0]["run_dir"] == str(dirs[0].absolute())
+    assert summary["runs"][0]["evidence"]["grade"].endswith("grade.json")
+    assert all(k.startswith("MEI_") for k in summary["mei_env"])

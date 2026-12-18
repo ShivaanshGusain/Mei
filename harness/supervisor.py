@@ -1,7 +1,7 @@
 """Minimal supervisor state machine.
 
 PREPARE -> LAUNCH -> RUNNING -> {COMPLETED, CRASHED, TIMEOUT} -> KILL -> SETTLE
--> VERIFY -> CAPTURE_ARTIFACTS -> CLEANUP -> RECORD
+-> SNAPSHOT -> VERIFY -> GRADE -> CAPTURE_ARTIFACTS -> CLEANUP -> RECORD
 
 Originally scoped to proving five harness-correctness properties against a
 fake runner (see harness/tests/test_supervisor_properties.py); the same
@@ -25,6 +25,16 @@ Key invariants enforced here:
     (at most settle_max_s) instead of a fixed pause; settle_ms, and whether
     they were still changing, are recorded.
   - Evidence paths are absolute, so a summary points at them from anywhere.
+
+Phase 1b grading (a spec with a world; harness/grader). PREPARE runs the
+task's setup, which describes the run (spec.world, spec.journal), then
+refuses a world whose watched roots already hold something named with the run
+id (setup_failed), writes world.json and takes the journal's before view.
+SNAPSHOT takes the after view once the roots settled (journal.json). GRADE
+runs spec.grader (grade.json): legacy tasks keep their own verifier's verdict
+(verdict_from "legacy") and gain the grade beside it; new families take the
+grade's verdict (verdict_from "grade"). result.json keeps every field it had
+and adds the run's identity, the grade's summary, its outcome and timing.
 """
 from __future__ import annotations
 
@@ -69,6 +79,18 @@ class TaskSpec:
     verify_live: bool = False
     settle_roots: List[Path] = field(default_factory=list)
     settle_max_s: float = SETTLE_MAX_S
+    # Phase 1b grading (module docstring). world: harness.grader.paths.World;
+    # journal: harness.grader.journal.Journal; grader(spec, execution_status)
+    # -> grade dict. identity: run_id, family, command, mode, env, seed, slot.
+    # outcome: filled by the supervisor before CLEANUP (verdicts), for a
+    # teardown that keeps evidence of a failed run.
+    world: Any = None
+    journal: Any = None
+    grader: Optional[Callable[["TaskSpec", str], dict]] = None
+    verdict_from: str = "legacy"
+    volatile_gap_s: float = 0.0
+    identity: Dict[str, Any] = field(default_factory=dict)
+    outcome: Dict[str, Any] = field(default_factory=dict)
 
 
 # Kept so the original property tests read unchanged.
@@ -90,6 +112,17 @@ class TaskResult:
     call_scores: dict = field(default_factory=dict)
     side_effects: dict = field(default_factory=dict)
     settle: dict = field(default_factory=dict)
+    # Phase 1b: identity, the grade's summary (full grade: grade.json), outcome, timing.
+    run_id: Optional[str] = None
+    family: Optional[str] = None
+    command: Optional[str] = None
+    mode: Optional[str] = None
+    env: Optional[str] = None
+    seed: Optional[int] = None
+    slot: Optional[int] = None
+    grade: dict = field(default_factory=dict)
+    outcome: Optional[str] = None
+    timing: dict = field(default_factory=dict)
 
 
 def _read_self_report(path: Path) -> str:
@@ -110,6 +143,16 @@ def _classify(task_verdict: str, self_report: str) -> str:
     if task_verdict == "fail":
         return "false_success" if self_report == "success" else "correctly_failed"
     return "inconclusive"
+
+
+# Files a graded run leaves in run_dir, captured as evidence when present.
+GRADED_EVIDENCE = ("world.json", "journal.json", "grade.json", "tool_calls.jsonl", "confirmations.jsonl",
+                   "tool_schemas.json")
+
+
+def _identity(spec: TaskSpec) -> Dict[str, Any]:
+    keys = ("run_id", "family", "command", "mode", "env", "seed", "slot")
+    return {k: spec.identity.get(k) for k in keys if k in spec.identity}
 
 
 def _record(spec: TaskSpec, result: TaskResult) -> TaskResult:
@@ -151,6 +194,25 @@ def run_task(spec: TaskSpec) -> TaskResult:
                 self_report="none",
                 classification="inconclusive",
                 errors=[f"setup_failed: {exc}"],
+                **_identity(spec),
+            ))
+    if spec.world is not None:
+        try:
+            _prepare_world(spec)
+        except Exception as exc:
+            if spec.teardown is not None:
+                try:
+                    spec.teardown(spec)
+                except Exception:
+                    pass
+            return _record(spec, TaskResult(
+                name=spec.name,
+                execution_status="setup_failed",
+                task_verdict="inconclusive",
+                self_report="none",
+                classification="inconclusive",
+                errors=[f"setup_failed: {exc}"],
+                **_identity(spec),
             ))
 
     # --- LAUNCH ---
@@ -178,6 +240,7 @@ def run_task(spec: TaskSpec) -> TaskResult:
             self_report="none",
             classification="inconclusive",
             errors=[f"launch_failed: {exc}"],
+            **_identity(spec),
         ))
 
     # --- RUNNING -> terminal execution_status ---
@@ -202,6 +265,18 @@ def run_task(spec: TaskSpec) -> TaskResult:
     # --- SETTLE ---
     settle = settle_roots(spec)
 
+    # --- SNAPSHOT ---
+    journal_result = None
+    if spec.journal is not None:
+        try:
+            journal_result = spec.journal.after()
+            if settle:
+                journal_result.settle = dict(settle)
+            journal_result.save(spec.run_dir / "journal.json")
+        except Exception as exc:
+            journal_result = None
+            errors.append(f"journal_error: {exc}")
+
     # --- VERIFY ---
     # Always runs, regardless of execution_status: a killed/crashed run may
     # still have produced a verifiable effect before it died.
@@ -212,6 +287,19 @@ def run_task(spec: TaskSpec) -> TaskResult:
     except Exception as exc:
         task_verdict = "verifier_error"
         errors.append(f"verifier_error: {exc}")
+
+    # --- GRADE ---
+    grade: dict = {}
+    if spec.grader is not None:
+        try:
+            grade = spec.grader(spec, execution_status) or {}
+            from .grader.oracle import write_grade
+            write_grade(spec.run_dir, grade)
+        except Exception as exc:
+            grade = {}
+            errors.append(f"grader_error: {exc}")
+        if spec.verdict_from == "grade":
+            task_verdict = grade.get("verdict") if grade.get("verdict") in ("pass", "fail") else "inconclusive"
 
     call_scores: dict = {}
     if spec.scorer is not None:
@@ -232,9 +320,13 @@ def run_task(spec: TaskSpec) -> TaskResult:
     # (or a teardown that deletes working files) can never erase evidence
     # that was already captured.
     candidates = [spec.events_path, spec.self_report_path, spec.log_path]
+    if spec.world is not None or spec.grader is not None:
+        candidates += [spec.run_dir / name for name in GRADED_EVIDENCE]
     evidence = [os.path.abspath(p) for p in candidates if p is not None and p.exists()]
 
     # --- CLEANUP ---
+    spec.outcome = {"execution_status": execution_status, "task_verdict": task_verdict,
+                    "grade_verdict": grade.get("verdict")}
     proc.kill_tree()  # idempotent; reaps anything the runner left behind
     cleanup_result: dict = {"ok": True}
     if spec.teardown is not None:
@@ -261,4 +353,33 @@ def run_task(spec: TaskSpec) -> TaskResult:
         call_scores=call_scores,
         side_effects=side_effects,
         settle=settle,
+        grade=_grade_summary(grade),
+        outcome=grade.get("outcome") if grade else None,
+        timing=dict(grade.get("timing") or {}, wall_s=round(duration_s, 2)) if grade else {},
+        **_identity(spec),
     ))
+
+
+def _prepare_world(spec: TaskSpec) -> None:
+    """A graded run's PREPARE after the task's setup: refuse a world whose roots
+    already hold something named with the run id, write world.json, and take
+    the journal's before view."""
+    from .grader.journal import id_sweep
+    world = spec.world
+    world.started = time.time()
+    hits = id_sweep([r.get("path") for r in world.roots], world.run_id)
+    if hits:
+        raise RuntimeError(f"{len(hits)} path(s) already named with the run id {world.run_id} "
+                           f"in the watched roots (left by an earlier run?), e.g. {hits[0]}")
+    if "run_dir" not in world.extra:
+        world.extra["run_dir"] = os.path.abspath(spec.run_dir)
+    world.save(spec.run_dir / "world.json")
+    if spec.journal is not None:
+        spec.journal.before(volatile_gap_s=spec.volatile_gap_s)
+
+
+def _grade_summary(grade: dict) -> dict:
+    if not grade:
+        return {}
+    from .grader.report import run_summary
+    return run_summary(grade)

@@ -3,6 +3,18 @@
 Each builder returns a TaskSpec whose verifier checks the world directly
 (here: the file system), never Mei's self-report. Teardown follows the
 ownership rule from app_manager: only remove what this run provably created.
+
+Phase 1b: a task is a family (harness/families) run in a mode and an env.
+  mode real, env live   today's run of Mei (harness.mei_runner), unchanged
+                        except for the harness's own records (--tool-record,
+                        --schema-dump) and MEI_LOG_DIR=<run_dir>/logs (Mei's
+                        logs no longer go to the repo's logs/). The world is
+                        described (world.json), journaled and graded; the
+                        legacy verdict stays the task verdict.
+  mode mock             the family's trace (default: its reference) replayed
+                        by harness.trace_runner in the sandbox (harness/sandbox.py);
+                        no models, any OS.
+  env sandbox for real runs is Phase 1b-07.
 """
 from __future__ import annotations
 
@@ -14,6 +26,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from .families import FAMILIES, Family, get_family
+from .families.base import VOLATILE_GAP_S, family_vars, fill_text, live_world, mei_env_of
 from .scoring import load_attempts, score_attempts
 from .supervisor import TaskSpec
 
@@ -157,6 +171,8 @@ def _mei_spec(name: str, run_dir: Path, command: str, timeout_s: float,
     env["PYTHONUNBUFFERED"] = "1"      # keep the log current if the run is killed
     if grammar:
         env["MEI_TOOL_GRAMMAR"] = grammar  # per_tool | name_only | off (see Mei/cognition/llm/tool_schema.py)
+    # Phase 1b (H5): Mei's run log and execution logs go to the run's folder, not the repo's logs/.
+    env["MEI_LOG_DIR"] = str(run_dir / "logs")
     return TaskSpec(
         name=name,
         run_dir=run_dir,
@@ -171,70 +187,50 @@ def _mei_spec(name: str, run_dir: Path, command: str, timeout_s: float,
     )
 
 
-def create_desktop_folder(run_dir: Path, timeout_s: float, memory: str = "fresh",
-                          desktop: Path = DESKTOP, grammar: Optional[str] = None) -> TaskSpec:
-    """'Create a folder named mei_harness_<id> on the Desktop' -> is it a directory?"""
-    folder_name = f"{NAME_PREFIX}{uuid.uuid4().hex[:8]}"
-    target = desktop / folder_name
-    state = {"existed_before": None, "started": None, "strays": []}
-
-    def setup(spec: TaskSpec) -> None:
-        if not desktop.is_dir():
-            raise RuntimeError(f"Desktop not found at {desktop}")
-        state["existed_before"] = target.exists()
-        if state["existed_before"]:
-            raise RuntimeError(f"{target} already exists; refusing to run")
-        state["started"] = time.time()
-
-    def verifier(spec: TaskSpec) -> bool:
-        return target.is_dir()
-
-    def side_effects(spec: TaskSpec) -> Dict[str, Any]:
-        state["strays"] = find_strays(folder_name, target, spec.events_path, state["started"])
-        return {"strays": state["strays"]}
-
-    def teardown(spec: TaskSpec) -> Dict[str, Any]:
-        # Only delete what this run created: it must not have existed at
-        # setup, and must be the exact uniquely-named path we asked for.
-        if state["existed_before"] is not False:
-            return {}
-        if target.parent != desktop or not target.name.startswith(NAME_PREFIX):
-            raise RuntimeError(f"refusing to delete unexpected path {target}")
-        if target.is_dir():
-            shutil.rmtree(target)
-        elif target.exists():
-            target.unlink()
-        return remove_strays(state["strays"], folder_name)
-
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "task.txt").write_text(f"target={target}\n", encoding="utf-8")
-    return _mei_spec(
-        name="create_desktop_folder",
-        run_dir=run_dir,
-        command=f"Create a folder named {folder_name} on the Desktop",
-        timeout_s=timeout_s,
-        memory=memory,
-        setup=setup,
-        verifier=verifier,
-        teardown=teardown,
-        grammar=grammar,
-        scorer=_create_call_scorer(target, "create_folder"),
-        side_effects=side_effects,
-    )
+MODES = ("real", "mock")
+ENVS = ("live", "sandbox")
 
 
-def create_desktop_file(run_dir: Path, timeout_s: float, memory: str = "fresh",
-                        desktop: Path = DESKTOP, grammar: Optional[str] = None) -> TaskSpec:
-    """'Create a file named mei_harness_<id>.txt on the Desktop' -> is it a file, not a directory?
+def _check_mode(family: Family, mode: str, env: Optional[str]) -> str:
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r}")
+    env = env or ("sandbox" if mode == "mock" else family.default_env)
+    if env not in ENVS:
+        raise ValueError(f"unknown env {env!r}")
+    if mode == "mock" and env != "sandbox":
+        raise ValueError("mock runs only in the sandbox (--env sandbox)")
+    if mode == "real" and env == "sandbox":
+        raise ValueError("real runs in the sandbox profile arrive with Phase 1b-07; use --env live")
+    return env
 
-    Companion to create_desktop_folder: regresses the folder fix in the other
-    direction. A change that makes the model always pick create_folder (or,
-    for runs before 1a.8, always pass is_dir=true) would pass the folder task
-    and silently fail this one — run both, never just one.
-    """
+
+def _grader(spec: TaskSpec, execution_status: str) -> Dict[str, Any]:
+    from .grader.oracle import grade
+    journal = getattr(spec.journal, "result", None)
+    return grade(spec.run_dir, world=spec.world, journal=journal, execution_status=execution_status)
+
+
+def _legacy_task(family: Family, run_dir: Path, timeout_s: float, memory: str = "fresh",
+                 desktop: Path = DESKTOP, grammar: Optional[str] = None, mode: str = "real",
+                 env: Optional[str] = None, seed: Optional[int] = None, trace: Optional[Path] = None,
+                 slot: Optional[int] = None, grade: bool = True, sandbox_root: Optional[Path] = None,
+                 live: Optional[Dict[str, Any]] = None) -> TaskSpec:
+    """A legacy family's task: today's command, verifier, call scoring, stray
+    check and teardown, plus (grade=True) the world, journal and grade.
+    live: overrides for live_world() (tests: roots, pinned, home, recycle_bin)."""
+    env = _check_mode(family, mode, env)
+    check = family.legacy
     run_id = f"{NAME_PREFIX}{uuid.uuid4().hex[:8]}"
-    file_name = f"{run_id}.txt"
-    target = desktop / file_name
+    name = fill_text(check.name, run_id)
+    command = fill_text(family.command, run_id)
+    is_target = (lambda p: p.is_dir()) if check.type == "dir" else (lambda p: p.is_file())
+    identity = {"run_id": run_id, "family": family.name, "command": command, "mode": mode, "env": env,
+                "seed": seed, "slot": slot}
+    if mode == "mock":
+        return _legacy_mock_task(family, run_dir, timeout_s, run_id, name, command, is_target, identity,
+                                 trace, sandbox_root, grade)
+
+    target = desktop / name
     state = {"existed_before": None, "started": None, "strays": []}
 
     def setup(spec: TaskSpec) -> None:
@@ -244,9 +240,14 @@ def create_desktop_file(run_dir: Path, timeout_s: float, memory: str = "fresh",
         if state["existed_before"]:
             raise RuntimeError(f"{target} already exists; refusing to run")
         state["started"] = time.time()
+        if grade:
+            from .grader.oracle import journal_for
+            spec.world = live_world(family, run_id, run_dir, desktop, mei_env=mei_env_of(spec.env),
+                                    extra={"seed": seed, "slot": slot}, **(live or {}))
+            spec.journal = journal_for(spec.world)
 
     def verifier(spec: TaskSpec) -> bool:
-        return target.is_file()
+        return is_target(target)
 
     def side_effects(spec: TaskSpec) -> Dict[str, Any]:
         state["strays"] = find_strays(run_id, target, spec.events_path, state["started"])
@@ -267,19 +268,134 @@ def create_desktop_file(run_dir: Path, timeout_s: float, memory: str = "fresh",
 
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "task.txt").write_text(f"target={target}\n", encoding="utf-8")
-    return _mei_spec(
-        name="create_desktop_file",
+    spec = _mei_spec(
+        name=family.name,
         run_dir=run_dir,
-        command=f"Create a file named {file_name} on the Desktop",
+        command=command,
         timeout_s=timeout_s,
         memory=memory,
         setup=setup,
         verifier=verifier,
         teardown=teardown,
         grammar=grammar,
-        scorer=_create_call_scorer(target, "create_file"),
+        scorer=_create_call_scorer(target, check.tool),
         side_effects=side_effects,
     )
+    spec.identity = identity
+    if grade:
+        spec.runner_cmd += ["--tool-record", str(run_dir / "tool_calls.jsonl"),
+                            "--schema-dump", str(run_dir / "tool_schemas.json")]
+        spec.grader = _grader
+        spec.volatile_gap_s = VOLATILE_GAP_S
+        spec.settle_roots = [desktop]
+    return spec
+
+
+def _legacy_mock_task(family: Family, run_dir: Path, timeout_s: float, run_id: str, name: str, command: str,
+                      is_target, identity: Dict[str, Any], trace: Optional[Path], sandbox_root: Optional[Path],
+                      grade: bool) -> TaskSpec:
+    """Mock mode: the trace replayed in the sandbox; the legacy verdict judges the sandbox's Desktop."""
+    from .sandbox import MEI_HOME, Sandbox, default_root
+    trace = Path(trace) if trace else family.trace_path("reference")
+    root = Path(sandbox_root) if sandbox_root else default_root()
+    mei_target = f"{MEI_HOME}\\Desktop\\{name}"
+    state: Dict[str, Any] = {"sandbox": None, "target": None, "started": None}
+    events_path, self_report_path = run_dir / "events.jsonl", run_dir / "self_report.json"
+
+    def setup(spec: TaskSpec) -> None:
+        if not trace.is_file():
+            raise RuntimeError(f"trace not found: {trace}")
+        sb = Sandbox.create(root, run_id)
+        state.update(sandbox=sb, target=sb.desktop / name, started=time.time())
+        for rel, text in family.fixtures.items():
+            p = sb.desktop / fill_text(rel, run_id)
+            if text is None:
+                p.mkdir(parents=True)
+            else:
+                p.write_text(fill_text(text, run_id), encoding="utf-8")
+        spec.world = sb.mock_world(family.name, expect=family.expect_block(), vars=family_vars(run_id),
+                                   extra={"run_dir": str(run_dir.absolute()), "seed": identity.get("seed"),
+                                          "slot": identity.get("slot"), "trace": str(trace)},
+                                   mei_env=mei_env_of(spec.env))
+        if grade:
+            from .grader.oracle import journal_for
+            spec.journal = journal_for(spec.world)
+        spec.cwd = sb.cwd
+        spec.settle_roots = [sb.root]
+        (run_dir / "task.txt").write_text(f"target={state['target']}\ntrace={trace}\n", encoding="utf-8")
+
+    def verifier(spec: TaskSpec) -> bool:
+        return is_target(state["target"])
+
+    def side_effects(spec: TaskSpec) -> Dict[str, Any]:
+        sb = state["sandbox"]
+        strays = find_strays(run_id, state["target"], spec.events_path, state["started"],
+                             scan_dirs=[sb.home, sb.desktop, sb.documents, sb.downloads, sb.cwd])
+        return {"strays": strays}
+
+    def teardown(spec: TaskSpec) -> Dict[str, Any]:
+        sb = state["sandbox"]
+        if sb is None:
+            return {}
+        out: Dict[str, Any] = {}
+        if spec.outcome.get("task_verdict") != "pass" or spec.outcome.get("grade_verdict") not in (None, "pass"):
+            out["sandbox_after"] = sb.copy_after(run_dir / "sandbox_after")
+        out.update(sb.teardown())
+        return out
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-P", "-m", "harness.trace_runner", "--trace", str(trace),
+           "--world", str(run_dir / "world.json"), "--events-out", str(events_path),
+           "--self-report-out", str(self_report_path), "--tool-record", str(run_dir / "tool_calls.jsonl"),
+           "--command", command]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    spec = TaskSpec(name=family.name, run_dir=run_dir, runner_cmd=cmd, timeout_s=timeout_s,
+                    events_path=events_path, self_report_path=self_report_path, log_path=run_dir / "runner.log",
+                    env=env, setup=setup, verifier=verifier, teardown=teardown,
+                    scorer=_mock_scorer(mei_target, name, family.legacy.tool),
+                    side_effects=side_effects)
+    spec.identity = identity
+    if grade:
+        spec.grader = _grader
+    return spec
+
+
+def _mock_scorer(mei_target: str, name: str, tool: str) -> Callable[[TaskSpec], Dict[str, Any]]:
+    """The legacy call scoring against the target's Mei path (what a mock run's calls name)."""
+    from pathlib import PureWindowsPath
+    expected = {"action": tool, "step_hint": PureWindowsPath(name).stem,
+                "args": {"path": {"kind": "path", "expected": mei_target}}}
+    return lambda spec: score_attempts(load_attempts(spec.events_path), expected)
+
+
+def create_desktop_folder(run_dir: Path, timeout_s: float, memory: str = "fresh",
+                          desktop: Path = DESKTOP, grammar: Optional[str] = None, **kw) -> TaskSpec:
+    """'Create a folder named mei_harness_<id> on the Desktop' -> is it a directory?
+    kw: mode, env, seed, trace, slot, grade, sandbox_root, live (see _legacy_task)."""
+    return _legacy_task(FAMILIES["create_desktop_folder"], run_dir, timeout_s, memory, desktop, grammar, **kw)
+
+
+def create_desktop_file(run_dir: Path, timeout_s: float, memory: str = "fresh",
+                        desktop: Path = DESKTOP, grammar: Optional[str] = None, **kw) -> TaskSpec:
+    """'Create a file named mei_harness_<id>.txt on the Desktop' -> is it a file, not a directory?
+
+    Companion to create_desktop_folder: regresses the folder fix in the other
+    direction. A change that makes the model always pick create_folder (or,
+    for runs before 1a.8, always pass is_dir=true) would pass the folder task
+    and silently fail this one — run both, never just one.
+    """
+    return _legacy_task(FAMILIES["create_desktop_file"], run_dir, timeout_s, memory, desktop, grammar, **kw)
+
+
+def family_task(family: str, run_dir: Path, timeout_s: float, **kw) -> TaskSpec:
+    """The task for a family by name (mode, env, seed, trace, slot, ... in kw)."""
+    fam = get_family(family)
+    if fam.legacy is not None:
+        return _legacy_task(fam, run_dir, timeout_s, **kw)
+    raise NotImplementedError(f"family {family} has no task builder yet")
 
 
 TASKS: Dict[str, Callable[..., TaskSpec]] = {

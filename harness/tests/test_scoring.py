@@ -293,3 +293,33 @@ def test_legacy_create_step_is_found_by_the_tool_it_amounts_to(is_dir, expected,
     assert s["target_step_found"] is True and s["attempts"] == 1
     assert s["first_attempt"]["effective_action"] == effective
     assert s["first_attempt"]["call_correct"] is True
+
+
+# --- Phase 1b: any_of (other valid calls) ---------------------------------------------------------
+
+def _file_expected(any_of=None):
+    exp = {"action": "create_file", "step_hint": "mei_harness_x",
+           "args": {"path": {"kind": "path", "expected": "C:/Users/Asus/Desktop/mei_harness_x.txt"}}}
+    if any_of is not None:
+        exp["any_of"] = any_of
+    return exp
+
+
+def test_any_of_accepts_a_valid_alternate_call():
+    write = {"action": "write_to_file", "outcome": "executed", "step_id": 1,
+             "step_description": "Create mei_harness_x.txt",
+             "parameters": {"path": "C:/Users/Asus/Desktop/mei_harness_x.txt", "content": "", "mode": "write"}}
+    alt = [{"action": "write_to_file", "args": {"path": {"kind": "path",
+                                                         "expected": "C:/Users/Asus/Desktop/mei_harness_x.txt"}}}]
+    plain = score_attempts([write], _file_expected())
+    assert plain["first_attempt"]["call_correct"] is False and plain["first_attempt"]["tool_name_correct"] is False
+    scored = score_attempts([write], _file_expected(alt))
+    assert scored["first_attempt"]["call_correct"] is True and scored["first_attempt"]["tool_name_correct"] is True
+    wrong_place = dict(write, parameters={**write["parameters"], "path": "C:/Users/Asus/Documents/mei_harness_x.txt"})
+    assert score_attempts([wrong_place], _file_expected(alt))["first_attempt"]["call_correct"] is False
+
+
+def test_any_of_absent_or_empty_changes_nothing():
+    call = {"action": "create_file", "outcome": "executed", "step_id": 1, "step_description": "make mei_harness_x",
+            "parameters": {"path": "C:/Users/Asus/Desktop/mei_harness_x.txt"}}
+    assert score_attempts([call], _file_expected()) == score_attempts([call], _file_expected([]))
