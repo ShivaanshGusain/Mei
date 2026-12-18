@@ -1,0 +1,13 @@
+{"type": "runner_started", "t": 1797515557.6857576, "command": "Create a folder named mei_harness_9e8ff145 on the Desktop", "memory": "fresh"}
+{"type": "bootstrap_done", "t": 1797515565.8420503, "seconds": 8.14}
+{"type": "mei_event", "t": 1797515571.375343, "event": "MEMORY_PLAN_NOT_FOUND", "source": "Pipeline", "data": {}}
+{"type": "mei_event", "t": 1797515571.379071, "event": "LLM_LOADING", "source": "LLMEngine_intent", "data": {}}
+{"type": "mei_event", "t": 1797515574.1851535, "event": "LLM_LOADED", "source": "LLMEngine_intent", "data": {}}
+{"type": "mei_event", "t": 1797515581.5233002, "event": "LLM_LOADING", "source": "LLMEngine_planner", "data": {}}
+{"type": "mei_event", "t": 1797515582.540967, "event": "LLM_LOADED", "source": "LLMEngine_planner", "data": {}}
+{"type": "mei_event", "t": 1797515583.9504285, "event": "TOOL_CALL_PROPOSED", "source": "MicroPlanner", "data": {"step_id": 1, "step_description": "Navigate to the User Desktop", "attempt": 0, "outcome": "executed", "grammar_mode": "per_tool", "tool_names": ["create_file", "change_directory", "open_folder", "click", "web_navigate"], "action": "change_directory", "parameters": {"path": "C:/Users/Asus/Desktop"}, "result_success": true, "verify_ok": true, "error": null, "error_code": null, "evidence": "verified"}}
+{"type": "mei_event", "t": 1797515583.9531827, "event": "PLAN_STEP_COMPLETED", "source": "MicroPlanner", "data": {"action": "change_directory", "parameters": {"path": "C:\\Users\\Asus\\Desktop"}, "method_used": "context", "duration_ms": 0, "data": {"new_cwd": "C:\\Users\\Asus\\Desktop"}}}
+{"type": "mei_event", "t": 1797515585.740414, "event": "TOOL_CALL_PROPOSED", "source": "MicroPlanner", "data": {"step_id": 2, "step_description": "Create a new folder named mei_harness_9e8ff145", "attempt": 0, "outcome": "executed", "grammar_mode": "per_tool", "tool_names": ["create_folder", "change_directory", "create_file", "open_folder", "rename_or_move"], "action": "create_folder", "parameters": {"path": "C:/Users/Asus/Desktop/mei_harness_9e8ff145"}, "result_success": true, "verify_ok": true, "error": null, "error_code": null, "evidence": "verified"}}
+{"type": "mei_event", "t": 1797515585.740414, "event": "PLAN_STEP_COMPLETED", "source": "MicroPlanner", "data": {"action": "create_folder", "parameters": {"path": "C:\\Users\\Asus\\Desktop\\mei_harness_9e8ff145"}, "method_used": "filesystem", "duration_ms": 0, "data": {"path": "C:\\Users\\Asus\\Desktop\\mei_harness_9e8ff145", "type": "directory", "already_existed": false}}}
+{"type": "mei_event", "t": 1797515585.8605947, "event": "PLAN_COMPLETED", "source": "Pipeline", "data": {"success": true}}
+{"type": "runner_finished", "t": 1797515585.8605947, "returned": true}

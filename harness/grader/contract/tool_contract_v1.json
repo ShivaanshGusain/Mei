@@ -1,0 +1,687 @@
+{
+ "changelog": [
+  {
+   "change": "initial contract: the AST of Mei/action/handlers and prompt_builder.TOOL_REGISTRY at 5afc22f + Phase 1a-g (2026-12-18)",
+   "version": 1
+  }
+ ],
+ "contract_version": 1,
+ "disabled_by_default": [
+  "get_process_logs",
+  "kill_process",
+  "run_shell_command",
+  "start_background_process"
+ ],
+ "hidden": [
+  "create_file_or_folder"
+ ],
+ "offered": [
+  "change_directory",
+  "click",
+  "close_window",
+  "create_file",
+  "create_folder",
+  "delete_path",
+  "download_file",
+  "edit_file_by_lines",
+  "find_element",
+  "find_window",
+  "focus_window",
+  "get_cwd",
+  "get_process_logs",
+  "get_system_info",
+  "hotkey",
+  "kill_process",
+  "launch_app",
+  "list_files",
+  "maximize_window",
+  "minimize_window",
+  "open_folder",
+  "read_file",
+  "rename_or_move",
+  "restore_window",
+  "run_shell_command",
+  "scroll",
+  "search_files",
+  "start_background_process",
+  "terminate_app",
+  "type_text",
+  "verify_window",
+  "wait",
+  "web_click",
+  "web_get_state",
+  "web_navigate",
+  "web_scroll",
+  "web_search",
+  "web_type",
+  "web_wait_for",
+  "write_to_file"
+ ],
+ "tools": {
+  "change_directory": {
+   "path": {
+    "description": "Directory path to change to",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "click": {
+   "click_type": {
+    "description": "left (default), right or double click",
+    "enum": [
+     "left",
+     "right",
+     "double"
+    ],
+    "required": false,
+    "type": "str"
+   },
+   "query": {
+    "description": "for element name/label",
+    "required": false,
+    "type": "str"
+   },
+   "x": {
+    "description": "for x_coordinate",
+    "required": false,
+    "type": "int"
+   },
+   "y": {
+    "description": "for y_coordinate",
+    "required": false,
+    "type": "int"
+   }
+  },
+  "close_window": {
+   "hwnd": {
+    "description": "hwnd of the window, only if a previous step returned it",
+    "required": false,
+    "type": "int"
+   },
+   "query": {
+    "description": "title (or part of it) of the window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "create_file": {
+   "content": {
+    "default": "",
+    "required": false,
+    "type": "str"
+   },
+   "path": {
+    "required": true,
+    "type": "str"
+   }
+  },
+  "create_file_or_folder": {
+   "content": {
+    "default": "",
+    "required": false,
+    "type": "str"
+   },
+   "is_dir": {
+    "default": false,
+    "required": false,
+    "type": "bool"
+   },
+   "path": {
+    "required": true,
+    "type": "str"
+   }
+  },
+  "create_folder": {
+   "path": {
+    "required": true,
+    "type": "str"
+   }
+  },
+  "delete_path": {
+   "path": {
+    "required": true,
+    "type": "str"
+   }
+  },
+  "download_file": {
+   "destination": {
+    "required": true,
+    "type": "str"
+   },
+   "url": {
+    "required": true,
+    "type": "str"
+   }
+  },
+  "edit_file_by_lines": {
+   "end_line": {
+    "description": "Last line to replace (1-indexed, inclusive)",
+    "required": true,
+    "type": "int"
+   },
+   "new_content": {
+    "description": "Replacement content",
+    "required": true,
+    "type": "str"
+   },
+   "path": {
+    "required": true,
+    "type": "str"
+   },
+   "start_line": {
+    "description": "First line to replace (1-indexed, inclusive)",
+    "required": true,
+    "type": "int"
+   }
+  },
+  "find_element": {
+   "cache_as": {
+    "description": "cache the element under this name",
+    "required": false,
+    "type": "str"
+   },
+   "element_type": {
+    "description": "Type of button",
+    "required": false,
+    "type": "str"
+   },
+   "query": {
+    "description": "name of the elemnt",
+    "required": true,
+    "type": "str"
+   },
+   "timeout": {
+    "description": "try for these many seconds till the element appears",
+    "required": false,
+    "type": "float"
+   }
+  },
+  "find_window": {
+   "hwnd": {
+    "description": "hwnd of the window",
+    "required": false,
+    "type": "int"
+   },
+   "title": {
+    "description": "title of the window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "focus_window": {
+   "hwnd": {
+    "description": "hwnd of the window, only if a previous step returned it",
+    "required": false,
+    "type": "int"
+   },
+   "query": {
+    "description": "title (or part of it) of the window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "get_cwd": {},
+  "get_process_logs": {
+   "lines": {
+    "default": 50,
+    "required": false,
+    "type": "int"
+   },
+   "pid": {
+    "required": true,
+    "type": "int"
+   }
+  },
+  "get_system_info": {},
+  "hotkey": {
+   "hold_time": {
+    "description": "holding time for the hotkey",
+    "required": false,
+    "type": "float"
+   },
+   "keys": {
+    "description": "List of hotkeys",
+    "required": true,
+    "type": "List[str]"
+   },
+   "presses": {
+    "description": "Number of presses",
+    "required": false,
+    "type": "int"
+   }
+  },
+  "kill_process": {
+   "pid": {
+    "required": true,
+    "type": "int"
+   }
+  },
+  "launch_app": {
+   "app_name": {
+    "description": "Name of the application to launch",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "list_files": {
+   "path": {
+    "description": "Directory path to list",
+    "required": true,
+    "type": "str"
+   },
+   "recursive": {
+    "default": false,
+    "description": "List subdirectories recursively",
+    "required": false,
+    "type": "bool"
+   },
+   "show_hidden": {
+    "default": false,
+    "description": "Include hidden files/folders",
+    "required": false,
+    "type": "bool"
+   }
+  },
+  "maximize_window": {
+   "hwnd": {
+    "description": "hwnd of the window, only if a previous step returned it",
+    "required": false,
+    "type": "int"
+   },
+   "query": {
+    "description": "title (or part of it) of the window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "minimize_window": {
+   "hwnd": {
+    "description": "hwnd of the window, only if a previous step returned it",
+    "required": false,
+    "type": "int"
+   },
+   "query": {
+    "description": "title (or part of it) of the window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "open_folder": {
+   "path": {
+    "description": "Folder to open, e.g. Downloads or C:/Users/Asus/Desktop",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "read_file": {
+   "max_lines": {
+    "default": 100,
+    "description": "Maximum lines to return",
+    "required": false,
+    "type": "int"
+   },
+   "path": {
+    "description": "File path to read",
+    "required": true,
+    "type": "str"
+   },
+   "start_line": {
+    "default": 1,
+    "description": "First line to read (1-indexed)",
+    "required": false,
+    "type": "int"
+   },
+   "tail": {
+    "default": false,
+    "description": "Read from end of file instead of start_line",
+    "required": false,
+    "type": "bool"
+   }
+  },
+  "rename_or_move": {
+   "destination": {
+    "required": true,
+    "type": "str"
+   },
+   "source": {
+    "required": true,
+    "type": "str"
+   }
+  },
+  "restore_window": {
+   "hwnd": {
+    "description": "hwnd of the window, only if a previous step returned it",
+    "required": false,
+    "type": "int"
+   },
+   "query": {
+    "description": "title (or part of it) of the window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "run_shell_command": {
+   "command": {
+    "description": "Shell command to execute",
+    "required": true,
+    "type": "str"
+   },
+   "timeout": {
+    "default": 30,
+    "description": "Max seconds to wait",
+    "required": false,
+    "type": "int"
+   }
+  },
+  "scroll": {
+   "amount": {
+    "description": "scroll amount in wheel clicks (default 3)",
+    "required": false,
+    "type": "int"
+   },
+   "direction": {
+    "description": "scroll direction up or down",
+    "enum": [
+     "up",
+     "down"
+    ],
+    "required": true,
+    "type": "str"
+   },
+   "x": {
+    "description": "scroll to specific position",
+    "required": false,
+    "type": "int"
+   },
+   "y": {
+    "description": "scroll to specific position",
+    "required": false,
+    "type": "int"
+   }
+  },
+  "search_files": {
+   "directory": {
+    "description": "Directory to search in",
+    "required": true,
+    "type": "str"
+   },
+   "file_glob": {
+    "default": "*",
+    "description": "File glob filter (e.g. '*.py', '*.js')",
+    "required": false,
+    "type": "str"
+   },
+   "is_regex": {
+    "default": false,
+    "description": "Treat pattern as regex",
+    "required": false,
+    "type": "bool"
+   },
+   "pattern": {
+    "description": "Text or regex pattern to search for",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "start_background_process": {
+   "command": {
+    "description": "Command to run in background",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "terminate_app": {
+   "app_name": {
+    "description": "Name of the application to terminate",
+    "required": false,
+    "type": "str"
+   },
+   "pid": {
+    "description": "Process id, only if it is known exactly",
+    "required": false,
+    "type": "int"
+   }
+  },
+  "type_text": {
+   "clear_first": {
+    "description": "Clear the content first",
+    "required": false,
+    "type": "bool"
+   },
+   "element_query": {
+    "description": "find element first",
+    "required": false,
+    "type": "str"
+   },
+   "interval": {
+    "description": "Seconds between keystrokes (default 0.02)",
+    "required": false,
+    "type": "float"
+   },
+   "text": {
+    "description": "text that has to be typed",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "verify_window": {
+   "timeout": {
+    "description": "seconds to wait for the window to open",
+    "required": false,
+    "type": "float"
+   },
+   "title": {
+    "description": "the title (expected) of the opening window",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "wait": {
+   "reason": {
+    "description": "Why the pause is needed (only logged)",
+    "required": false,
+    "type": "str"
+   },
+   "seconds": {
+    "description": "How long to pause, in seconds (more than 0, at most 30)",
+    "required": true,
+    "type": "float"
+   }
+  },
+  "web_click": {
+   "selector": {
+    "description": "Element to click (text, CSS, etc.)",
+    "required": true,
+    "type": "str"
+   },
+   "selector_type": {
+    "default": "text",
+    "description": "text|role|placeholder|label|css|xpath|testid",
+    "enum": [
+     "text",
+     "role",
+     "placeholder",
+     "label",
+     "css",
+     "xpath",
+     "testid"
+    ],
+    "required": false,
+    "type": "str"
+   }
+  },
+  "web_get_state": {
+   "extract_type": {
+    "default": "text",
+    "description": "text|html|links|inputs|structured",
+    "enum": [
+     "text",
+     "html",
+     "links",
+     "inputs",
+     "structured"
+    ],
+    "required": false,
+    "type": "str"
+   }
+  },
+  "web_navigate": {
+   "new_tab": {
+    "default": false,
+    "description": "Open in a new tab instead of current",
+    "required": false,
+    "type": "bool"
+   },
+   "url": {
+    "description": "URL to navigate to",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "web_scroll": {
+   "amount": {
+    "default": 800,
+    "description": "Pixels to scroll",
+    "required": false,
+    "type": "int"
+   },
+   "direction": {
+    "description": "up|down",
+    "enum": [
+     "up",
+     "down"
+    ],
+    "required": true,
+    "type": "str"
+   }
+  },
+  "web_search": {
+   "new_tab": {
+    "default": false,
+    "description": "Open the results in a new tab",
+    "required": false,
+    "type": "bool"
+   },
+   "query": {
+    "description": "The search text",
+    "required": true,
+    "type": "str"
+   },
+   "site": {
+    "default": "google",
+    "description": "Which site to search (default google): youtube, google, bing, duckduckgo, amazon, wikipedia, github",
+    "enum": [
+     "youtube",
+     "google",
+     "bing",
+     "duckduckgo",
+     "amazon",
+     "wikipedia",
+     "github"
+    ],
+    "required": false,
+    "type": "str"
+   }
+  },
+  "web_type": {
+   "clear_first": {
+    "default": true,
+    "description": "Clear existing text before typing",
+    "required": false,
+    "type": "bool"
+   },
+   "selector": {
+    "description": "Input element to type into",
+    "required": true,
+    "type": "str"
+   },
+   "selector_type": {
+    "default": "text",
+    "description": "text|role|placeholder|label|css|xpath|testid",
+    "enum": [
+     "text",
+     "role",
+     "placeholder",
+     "label",
+     "css",
+     "xpath",
+     "testid"
+    ],
+    "required": false,
+    "type": "str"
+   },
+   "submit": {
+    "default": false,
+    "description": "Press Enter after typing",
+    "required": false,
+    "type": "bool"
+   },
+   "text": {
+    "description": "Text to type",
+    "required": true,
+    "type": "str"
+   }
+  },
+  "web_wait_for": {
+   "selector": {
+    "description": "Element to wait for",
+    "required": true,
+    "type": "str"
+   },
+   "selector_type": {
+    "default": "text",
+    "description": "text|role|placeholder|label|css|xpath|testid",
+    "enum": [
+     "text",
+     "role",
+     "placeholder",
+     "label",
+     "css",
+     "xpath",
+     "testid"
+    ],
+    "required": false,
+    "type": "str"
+   },
+   "state": {
+    "default": "visible",
+    "description": "visible|hidden|attached|detached",
+    "enum": [
+     "visible",
+     "hidden",
+     "attached",
+     "detached"
+    ],
+    "required": false,
+    "type": "str"
+   },
+   "timeout_ms": {
+    "default": 5000,
+    "description": "Max wait time in milliseconds",
+    "required": false,
+    "type": "int"
+   }
+  },
+  "write_to_file": {
+   "content": {
+    "required": true,
+    "type": "str"
+   },
+   "mode": {
+    "default": "append",
+    "description": "append (default) adds to the end; write and overwrite replace the file",
+    "enum": [
+     "write",
+     "append",
+     "overwrite"
+    ],
+    "required": false,
+    "type": "str"
+   },
+   "path": {
+    "required": true,
+    "type": "str"
+   }
+  }
+ }
+}
