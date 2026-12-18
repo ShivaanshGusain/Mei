@@ -32,6 +32,10 @@ runner does exactly what it did before:
                          confirmations.jsonl next to --events-out). Without it no
                          confirmer is registered and gated calls are refused
                          (needs_confirmation), as before.
+With any of them the runner also records harness_env: what Mei sees of the
+machine (Path.home(), the three paths Phi's decompose prompt is given, the
+working folder), so a batch shows whether its runs saw the same home
+(Phase 1b-07, the sandbox profile moves it).
 """
 from __future__ import annotations
 
@@ -99,6 +103,23 @@ def harness_hooks(args, executor) -> dict:
                                 set_confirmer=set_confirmer, offered=offered, disabled=disabled)
 
 
+def env_seen() -> dict:
+    """What Mei's prompts show of this machine: Path.home() (the planner's USER
+    HOME/DESKTOP/DOWNLOADS lines and the executor's home-folder rewrite read it)
+    and the USER_HOME, USER_DESKTOP and USER_DOWNLOADS that Phi's decompose prompt
+    is given, computed as Mei/cognition/intent/prompts.py get_decompose_prompt
+    does (the Desktop, else OneDrive\\Desktop; forward slashes). A test checks
+    the copy against Mei's function."""
+    from pathlib import Path
+    home = Path.home()
+    desktop = home / "Desktop"
+    if not desktop.exists():
+        desktop = home / "OneDrive" / "Desktop"
+    slash = (lambda p: str(p).replace("\\", "/"))
+    return {"path_home": str(home), "cwd": os.getcwd(),
+            "phi": {"USER_HOME": slash(home), "USER_DESKTOP": slash(desktop), "USER_DOWNLOADS": slash(home / "Downloads")}}
+
+
 def main() -> None:
     os._exit(run(parse_args()))
 
@@ -144,6 +165,7 @@ def run(args) -> int:
         hooks = harness_hooks(args, executor)
         if hooks:
             record("harness_hooks", installed=sorted(hooks))
+            record("harness_env", **env_seen())
         emit(EventType.AGENT_STARTED, source="harness")
         start_pipeline()
         record("bootstrap_done", seconds=round(time.time() - started, 2))

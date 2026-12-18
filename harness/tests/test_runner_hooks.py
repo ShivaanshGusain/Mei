@@ -414,3 +414,6 @@ def test_runner_flags_install_the_hooks(tmp_path, monkeypatch):
     assert (tmp_path / "confirmations.jsonl").exists(), "default record path: beside events.jsonl"
     hooks = [r for r in records(tmp_path / "events.jsonl") if r["type"] == "harness_hooks"]
     assert hooks and hooks[0]["installed"] == ["confirmer", "installed", "recorder", "schemas"]
+    seen = [r for r in records(tmp_path / "events.jsonl") if r["type"] == "harness_env"]
+    assert len(seen) == 1 and seen[0]["path_home"] == str(Path.home()) and set(seen[0]["phi"]) == {
+        "USER_HOME", "USER_DESKTOP", "USER_DOWNLOADS"}, "Phase 1b-07: what Mei saw of the machine"

@@ -172,8 +172,8 @@ def test_live_argv_is_todays_plus_only_harness_flags(tmp_path, builder):
 def test_mock_and_env_combinations_are_checked(tmp_path):
     with pytest.raises(ValueError, match="sandbox"):
         create_desktop_folder(tmp_path / "r", timeout_s=5, mode="mock", env="live")
-    with pytest.raises(ValueError, match="1b-07"):
-        create_desktop_folder(tmp_path / "r", timeout_s=5, mode="real", env="sandbox")
+    with pytest.raises(ValueError, match="memory fresh"):    # Phase 1b-07: deterministic ids
+        create_desktop_folder(tmp_path / "r", timeout_s=5, mode="real", env="sandbox", memory="real")
     with pytest.raises(KeyError):
         family_task("no_such_family", tmp_path / "r", 5)
 

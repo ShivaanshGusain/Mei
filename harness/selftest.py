@@ -1,7 +1,7 @@
 """The grader's self-test: every family's traces run in mock mode and graded.
 
     python -m harness.selftest [--family F ...] [--out DIR] [--sandbox DIR]
-                               [--no-recorded] [--real] [--schemas]
+                               [--no-recorded] [--real] [--schemas] [--executor]
 
 For each family (Phase 1b-06: the two legacy ones) every trace in
 harness/families/traces/<family>/ runs through harness.trace_runner in a sandbox
@@ -32,19 +32,16 @@ Windows only:
   --schemas  the source's tool schemas (AST), the live executor's registered
              schemas (a dump from Mei's own get_executor) and the pinned
              contract must agree (W3).
-
-Deferred to Phase 1b-07 (a recorded deviation: the critique put it in 1b-06):
-  --executor  every trace attempt through Mei's real get_executor()
-             .execute_single_action, with the real --tool-record and
-             --confirm-policy hooks, guardrails, gate and send2trash, inside the
-             NTFS sandbox, events through Mei's EventBus; grades must equal
-             mock mode's. Traces with a fault_effect or bypass_gate are left
-             out. It waits for the sandbox environment profile (USERPROFILE):
-             without it a home-relative path ('Desktop\\{id}', the relative and
-             letter-case alternates) resolves into the real home, so only
-             absolute-path traces could run, and those must still be refused
-             before Mei sees any path outside the sandbox. Case-only renames are
-             tested there (they are left out of the Linux parity test).
+  --executor every trace with no fault_effect, bypass_gate or recorded
+             results also runs through Mei's real get_executor()
+             .execute_single_action (harness.executor_runner, Phase 1b-07):
+             the real --tool-record and --confirm-policy hooks, guardrails,
+             gate, handlers and send2trash, inside the NTFS sandbox, started in
+             the sandbox environment profile (USERPROFILE at the sandbox home,
+             so the relative and letter-case alternates resolve there), events
+             through Mei's EventBus; no model loads. Its grade must equal mock
+             mode's (verdict, outcome, reasons, diagnostics). Case-only renames
+             are tested this way (they are left out of the Linux parity test).
 """
 from __future__ import annotations
 
@@ -76,13 +73,15 @@ def load_traces(family: Family) -> List[Dict[str, Any]]:
 
 
 def run_trace(family: Family, trace: Dict[str, Any], work: Path, sandbox_root: Path,
-              real: bool = False) -> Dict[str, Any]:
-    """Run one trace in mock mode; its grade (and the legacy result)."""
+              real: bool = False, runner: str = "trace") -> Dict[str, Any]:
+    """Run one trace in mock mode (runner "executor": through Mei's real
+    executor); its grade (and the legacy result)."""
     from harness.supervisor import run_task
     from harness.tasks import family_task
-    run_dir = work / family.name / trace["name"]
-    spec = family_task(family.name, run_dir, 60.0, mode="mock", trace=Path(trace["_path"]),
-                       sandbox_root=sandbox_root, real_fs=real)
+    run_dir = work / family.name / (trace["name"] + ("" if runner == "trace" else f"__{runner}"))
+    kw = {"runner": runner} if runner != "trace" else {}
+    spec = family_task(family.name, run_dir, 300.0 if runner == "executor" else 60.0, mode="mock",
+                       trace=Path(trace["_path"]), sandbox_root=sandbox_root, real_fs=real, **kw)
     result = run_task(spec)
     g = json.loads((run_dir / "grade.json").read_text(encoding="utf-8")) if (run_dir / "grade.json").exists() else {}
     return {"grade": g, "execution_status": result.execution_status, "errors": result.errors,
@@ -134,6 +133,28 @@ def judge(trace: Dict[str, Any], grade: Dict[str, Any]) -> Dict[str, Any]:
                        "reasons": grade.get("reasons"), "diagnostics": grade.get("diagnostics"),
                        "failed_components": failed},
             "ablated_accepted": ablated}
+
+
+def grade_signature(grade: Dict[str, Any]) -> Dict[str, Any]:
+    """What must be equal between mock mode and Mei's real executor."""
+    return {"verdict": grade.get("verdict"), "outcome": grade.get("outcome"),
+            "reasons": sorted(grade.get("reasons") or []), "diagnostics": sorted(grade.get("diagnostics") or [])}
+
+
+def executor_check(trace: Dict[str, Any], mock_grade: Dict[str, Any], run: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """--executor: the trace's grade through Mei's real executor against mock mode's
+    (run None: the trace can't run there, and says why)."""
+    from harness.executor_runner import executor_eligible
+    why = executor_eligible(trace)
+    if why or run is None:
+        return {"ran": False, "ok": None, "skipped": why}
+    problems = []
+    if run["execution_status"] != "completed":
+        problems.append(f"run {run['execution_status']}: {run['errors']}")
+    mine, mock = grade_signature(run["grade"]), grade_signature(mock_grade)
+    if mine != mock:
+        problems.append(f"grade {mine} differs from mock mode's {mock}")
+    return {"ran": True, "ok": not problems, "problems": problems, "run_dir": run["run_dir"], "grade": mine}
 
 
 def legacy_agreement(family: Family, run: Dict[str, Any]) -> Optional[str]:
@@ -208,7 +229,7 @@ def schemas_check() -> Dict[str, Any]:
 
 def selftest(families: Optional[Sequence[str]] = None, work: Optional[Path] = None,
              sandbox_root: Optional[Path] = None, real: bool = False, recorded: bool = True,
-             schemas: bool = False) -> Dict[str, Any]:
+             schemas: bool = False, executor: bool = False) -> Dict[str, Any]:
     from harness.sandbox import default_root
     work = Path(work or tempfile.mkdtemp(prefix="mei_selftest_"))
     sandbox_root = Path(sandbox_root or default_root())
@@ -227,6 +248,14 @@ def selftest(families: Optional[Sequence[str]] = None, work: Optional[Path] = No
             if disagreement:
                 j["ok"] = False
                 j["problems"].append(disagreement)
+            if executor:
+                from harness.executor_runner import executor_eligible
+                ex_run = (run_trace(fam, trace, work, sandbox_root, runner="executor")
+                          if not executor_eligible(trace) else None)
+                j["executor"] = executor_check(trace, run["grade"], ex_run)
+                if j["executor"]["ok"] is False:
+                    j["ok"] = False
+                    j["problems"] += [f"executor: {x}" for x in j["executor"]["problems"]]
             judged.append(j)
     abl = ablation(judged)
     rec = recorded_check(work, sandbox_root) if recorded else []
@@ -235,6 +264,9 @@ def selftest(families: Optional[Sequence[str]] = None, work: Optional[Path] = No
         sch is None or sch.get("ok") is not False)
     return {"ok": ok, "mode": "real" if real else "mock", "traces": judged, "ablation": abl, "recorded": rec,
             "schemas": sch, "work": str(work),
+            "executor": ({"ran": sum(1 for j in judged if (j.get("executor") or {}).get("ran")),
+                          "agree": sum(1 for j in judged if (j.get("executor") or {}).get("ok"))}
+                         if executor else None),
             "counts": {"traces": len(judged), "ok": sum(j["ok"] for j in judged),
                        "faults_caught": sum(j["ok"] for j in judged if j["kind"] in ("fault", "extra")),
                        "faults": sum(1 for j in judged if j["kind"] in ("fault", "extra")),
@@ -250,14 +282,15 @@ def main(argv=None) -> int:
     parser.add_argument("--no-recorded", action="store_true")
     parser.add_argument("--real", action="store_true")
     parser.add_argument("--schemas", action="store_true")
+    parser.add_argument("--executor", action="store_true")
     args = parser.parse_args(argv)
-    if (args.real or args.schemas) and os.name != "nt":
-        print("[selftest] --real and --schemas run on Windows only")
+    if (args.real or args.schemas or args.executor) and os.name != "nt":
+        print("[selftest] --real, --schemas and --executor run on Windows only")
         return 2
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     args.out.mkdir(parents=True, exist_ok=True)
     report = selftest(args.family, args.out / f"{stamp}_work", args.sandbox, real=args.real,
-                      recorded=not args.no_recorded, schemas=args.schemas)
+                      recorded=not args.no_recorded, schemas=args.schemas, executor=args.executor)
     path = args.out / f"{stamp}_selftest.json"
     path.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
     for j in report["traces"]:
@@ -274,6 +307,9 @@ def main(argv=None) -> int:
           + ", ".join(f"{k} {len(v)}" for k, v in a["only_caught_by"].items()))
     if report["schemas"] is not None:
         print(f"[selftest] schemas: {report['schemas']}")
+    if report["executor"] is not None:
+        print(f"[selftest] executor: {report['executor']['agree']}/{report['executor']['ran']} traces graded as "
+              f"in mock mode")
     print(f"[selftest] {'PASS' if report['ok'] else 'FAIL'} -> {path}")
     return 0 if report["ok"] else 1
 

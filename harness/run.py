@@ -3,12 +3,19 @@
     python -m harness.run --task create_desktop_folder [--repeat N] [--timeout S]
                           [--grammar per_tool|name_only|off]
                           [--mode real|mock] [--env live|sandbox] [--trace PATH]
+                          [--sandbox DIR] [--mei-env NAME=VALUE ...]
 
 Each attempt gets its own folder under harness_runs/ holding runner.log,
 events.jsonl, self_report.json and result.json; since Phase 1b also
 world.json, journal.json, grade.json, tool_calls.jsonl and tool_schemas.json.
 --mode mock replays the family's trace (default: its reference) in the
 sandbox with no models (harness/trace_runner.py); it runs on Linux too.
+--env sandbox runs Mei itself in the sandbox profile (harness/sandbox.py,
+Phase 1b-07: USERPROFILE in the sandbox, an allowlisted environment, a run id
+per family and slot, always --memory fresh); --sandbox moves the sandbox root
+(default C:\\Users\\<user>\\Projects\\mei_sandbox). --mei-env passes a MEI_*
+variable on purpose (both profiles; a sandbox run gets no other MEI_* from this
+shell).
 
 The batch summary keeps every key it had, with the same meaning; Phase 1b adds
 "grader" (harness/grader/report.py batch_summary), "runs" (one entry per run)
@@ -36,6 +43,17 @@ def llm_env(environ=None) -> dict:
     each run's LLM_LOADED event."""
     env = os.environ if environ is None else environ
     return {k: v for k, v in sorted(env.items()) if k.startswith("MEI_INTENT_") or k == "MEI_LLM_VERBOSE"}
+
+
+def parse_mei_env(items) -> dict:
+    """--mei-env NAME=VALUE ... -> {NAME: VALUE}; only MEI_* names."""
+    out = {}
+    for item in items or []:
+        name, sep, value = str(item).partition("=")
+        if not sep or not name.startswith("MEI_"):
+            raise ValueError(f"--mei-env takes MEI_NAME=VALUE, not {item!r}")
+        out[name] = value
+    return out
 
 
 def _load_grade(run_dir: Path) -> dict:
@@ -84,13 +102,21 @@ def main() -> None:
     parser.add_argument("--env", choices=ENVS, default=None,
                         help="default: the family's (legacy families: live); mock runs in the sandbox")
     parser.add_argument("--trace", type=Path, default=None, help="mock: the trace to replay (default: reference)")
+    parser.add_argument("--sandbox", type=Path, default=None, help="the sandbox root (env sandbox, mock)")
+    parser.add_argument("--mei-env", action="append", default=[], metavar="NAME=VALUE",
+                        help="a MEI_* variable to pass to the runner on purpose (repeatable)")
     args = parser.parse_args()
+    try:
+        mei_env = parse_mei_env(args.mei_env)
+    except ValueError as e:
+        parser.error(str(e))
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     results, run_dirs = [], []
     for i in range(1, args.repeat + 1):
         run_dir = args.out / f"{stamp}_{args.task}_{i:02d}"
-        extra = {k: v for k, v in (("mode", args.mode), ("env", args.env), ("trace", args.trace)) if v is not None}
+        extra = {k: v for k, v in (("mode", args.mode), ("env", args.env), ("trace", args.trace),
+                                   ("sandbox_root", args.sandbox), ("mei_env", mei_env or None)) if v is not None}
         spec = TASKS[args.task](run_dir, timeout_s=args.timeout, memory=args.memory,
                                 grammar=args.grammar, slot=i, **extra)
         print(f"[harness] {args.task} #{i}/{args.repeat} -> {run_dir}")

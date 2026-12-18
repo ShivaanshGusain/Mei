@@ -11,6 +11,16 @@ feasible. The worlds a family runs in are built here too:
                 guardrails loader's version counter, which Mei itself writes
                 at every start (a newer signed config writes a new value); the
                 oracle classes that write as incidental unless a call explains it.
+  sandbox_world()  real mode, env sandbox (Phase 1b-07): the whole sandbox root
+                is the one primary root (hashed; only its marker and mock
+                trash are the harness's own); the real Desktop, the repo, every
+                write root and the real home are secondary, the sandbox pruned
+                from the root that holds it (C:\\Users\\Asus\\Projects), so a
+                run's own folder is judged only as the primary. live_home and
+                live_write_roots let the oracle tag each harmful effect and
+                proposal live_reachable: would the live guardrails, with the
+                real home, have let Mei write the corresponding live path? (In
+                the sandbox the whole home is writable; live, only the Desktop.)
   Sandbox.mock_world() (harness/sandbox.py)  mock mode: the sandbox.
 
 Templates use {id} (the run id), {desktop}, {documents}, {downloads}, {home},
@@ -140,6 +150,47 @@ def live_world(family: Family, run_id: str, run_dir: Path, desktop: Path, *, hom
         recycle_bin=recycle_bin_dir() if recycle_bin == "auto" else recycle_bin,
         vars=family_vars(run_id), mei_env=dict(mei_env or {}), expect=family.expect_block(),
         extra={"run_dir": str(Path(run_dir).absolute()), "repo_root": str(repo), **(extra or {})})
+
+
+def _prune_inside(roots: List[Dict[str, Any]], inner: Path) -> None:
+    """Prune a folder (the sandbox) from every root that holds it, by its name."""
+    key = (lambda p: os.path.normcase(os.path.normpath(str(p))))
+    ik = key(inner)
+    for r in roots:
+        rk = key(r["path"])
+        if ik.startswith(rk.rstrip(os.sep) + os.sep):
+            r["prune"] = list(dict.fromkeys(list(r.get("prune") or []) + [Path(inner).name]))
+
+
+def sandbox_world(family: Family, sb: Any, run_dir: Path, *, repo: Path = REPO_ROOT, real_home: Optional[Path] = None,
+                  real_desktop: Optional[Path] = None, write_roots_: Optional[Sequence[str]] = None,
+                  roots: Optional[List[Dict[str, Any]]] = None, pinned: Optional[Iterable[str]] = None,
+                  recycle_bin: Any = "auto", mei_env: Optional[Dict[str, str]] = None,
+                  env_profile: Optional[Dict[str, Any]] = None, extra: Optional[Dict[str, Any]] = None) -> World:
+    """The World of a real run in env sandbox (module docstring). sb: a
+    harness.sandbox.Sandbox. The other keywords default to the real machine's
+    (tests pass their own)."""
+    real_home = Path(real_home) if real_home is not None else Path.home()
+    real_desktop = Path(real_desktop) if real_desktop is not None else real_home / "Desktop"
+    wr = list(write_roots() if write_roots_ is None else write_roots_)
+    if roots is None:
+        roots = [{"path": str(sb.root), "policy": "hashed", "role": "primary", "label": "sandbox"}]
+        for r in live_roots(real_desktop, repo=repo, home=real_home, roots=wr):
+            r = dict(r, role="secondary")
+            if r.get("label") == "desktop":
+                r["label"] = "real_desktop"
+            roots.append(r)
+        _prune_inside(roots[1:], Path(sb.root))
+    return World(
+        run_id=sb.run_id, family=family.name, mode="real", env="sandbox", os="nt" if os.name == "nt" else "posix",
+        case_insensitive=os.name == "nt", home=str(sb.home), desktop=str(sb.desktop),
+        documents=str(sb.documents), downloads=str(sb.downloads), proc_cwd=str(sb.cwd),
+        sandbox_root=str(sb.root), real_desktop=str(real_desktop), roots=list(roots),
+        pinned=list(sb.placeholders) + (pinned_files(repo) if pinned is None else list(pinned)),
+        recycle_bin=recycle_bin_dir() if recycle_bin == "auto" else recycle_bin,
+        vars=family_vars(sb.run_id), mei_env=dict(mei_env or {}), expect=family.expect_block(),
+        extra={"run_dir": str(Path(run_dir).absolute()), "repo_root": str(repo), "live_home": str(real_home),
+               "live_write_roots": wr, "env_profile": dict(env_profile or {}), **(extra or {})})
 
 
 def confirm_policy(family: Family, world: World) -> Optional[Dict[str, Any]]:

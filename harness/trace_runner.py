@@ -105,10 +105,16 @@ def _jsonable(value: Any) -> Any:
 
 
 class Runner:
+    """Replays a trace through an executor. context_factory makes the step
+    context (the fake tools' Context; harness.executor_runner passes Mei's
+    ExecutionContext.empty)."""
+
     def __init__(self, trace: Dict[str, Any], world: World, executor: FakeExecutor,
-                 event: Callable[..., None], log: Callable[[str], None]) -> None:
+                 event: Callable[..., None], log: Callable[[str], None],
+                 context_factory: Callable[[], Any] = Context) -> None:
         self.trace, self.world, self.ex = trace, world, executor
         self.event, self.log = event, log
+        self.context_factory = context_factory
         self.values = trace_values(world)
         self.literal = bool(trace.get("literal"))
 
@@ -169,7 +175,7 @@ class Runner:
         if markers.get("no_plan"):
             self.log(f"[Pipeline] Could not decompose: '{self.trace.get('command', '')}'")
             return False
-        ctx = Context()
+        ctx = self.context_factory()
         previous = None
         all_ok = True
         for i, step in enumerate(t.get("steps") or []):

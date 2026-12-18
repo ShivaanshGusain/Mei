@@ -6,7 +6,9 @@ Phase 3 loop core and the Phase 4 goal ledger each get their own adapter.
 
 PipelineEventsV1 reads, from a run folder:
   - events.jsonl: the runner's records (runner_started, bootstrap_done,
-    runner_finished, runner_crashed) and every Mei event (type "mei_event");
+    runner_finished, runner_crashed, and harness_env: what the runner's Mei
+    sees of the machine, Path.home() and Phi's USER_* paths, Phase 1b-07) and
+    every Mei event (type "mei_event");
   - runner.log markers: "[Pipeline] Could not decompose", "[MicroPlanner] Step
     refused before planning", "[MicroPlanner] Step N verifies what step M
     already confirmed" (1a-g1), "[Memory] Sequence has verified evidence:
@@ -206,6 +208,7 @@ class Trace:
     pairing: Dict[str, Any] = field(default_factory=dict)
     sources: Dict[str, str] = field(default_factory=dict)
     self_report: Dict[str, Any] = field(default_factory=dict)
+    env_seen: Dict[str, Any] = field(default_factory=dict)     # harness_env: home, Phi's paths, cwd
     adapter: str = ADAPTER
     warnings: List[str] = field(default_factory=list)
 
@@ -371,6 +374,8 @@ class PipelineEventsV1:
             elif kind == "runner_crashed":
                 t["runner_finished"] = stamp
                 trace.markers.runner_crashed = True
+            elif kind == "harness_env":
+                trace.env_seen = {k: v for k, v in rec.items() if k not in ("type", "t")}
             if kind != "mei_event":
                 continue
             ev, src, data = rec.get("event"), rec.get("source"), _as_dict(rec.get("data"))
